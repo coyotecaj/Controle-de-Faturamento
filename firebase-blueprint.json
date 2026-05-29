@@ -1,0 +1,301 @@
+{
+  "entities": {
+    "viagem": {
+      "title": "Viagem",
+      "description": "Registro de viagem realizada para faturamento e controle de frete",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Identificador único da viagem" },
+        "data_nf": { "type": "string", "format": "date", "description": "Data de emissão da Nota Fiscal" },
+        "nota_fiscal": { "type": "string", "description": "Número da Nota Fiscal" },
+        "cte": { "type": "integer", "description": "Número do CT-e" },
+        "status": { "type": "string", "enum": ["PENDENTE", "PAGO"], "description": "Status de pagamento da viagem" },
+        "motorista_id": { "type": "string", "description": "ID do motorista associado" },
+        "motorista_nome": { "type": "string", "description": "Nome do motorista associado" },
+        "cm": { "type": "string", "description": "Média de consumo ou identificação CM" },
+        "placas_carretas": { "type": "string", "description": "Placas das carretas tracionadas" },
+        "cliente_id": { "type": "string", "description": "ID do cliente associado" },
+        "cliente_nome": { "type": "string", "description": "Nome ou Razão Social do cliente" },
+        "coleta": { "type": "string", "description": "Local de coleta/origem" },
+        "destino": { "type": "string", "description": "Local de destino" },
+        "produto": { "type": "string", "description": "Produto transportado" },
+        "quantidade": { "type": "number", "description": "Quantidade transportada" },
+        "tarifa_m3": { "type": "number", "description": "Tarifa calculada em m³ ou valor base" },
+        "frete": { "type": "number", "description": "Valor líquido do frete" },
+        "icms": { "type": "number", "description": "Valor do imposto ICMS" },
+        "total": { "type": "number", "description": "Valor total da viagem (frete + icms)" },
+        "percentual_icms": { "type": "number", "description": "Percentual de ICMS aplicado" },
+        "filial": { "type": "string", "description": "Filial responsável" },
+        "ref_mes": { "type": "string", "description": "Mês de referência (ex: MAIO/2026)" },
+        "vencimento": { "type": "string", "format": "date", "description": "Data de vencimento do faturamento" },
+        "data_emissao_cte": { "type": "string", "format": "date", "description": "Data de emissão do CT-e" },
+        "data_recebimento": { "type": "string", "format": "date", "description": "Data de recebimento calculada" },
+        "previsao_antecipada": { "type": "string", "format": "date", "description": "Data de previsão de antecipação" },
+        "observacoes": { "type": "string", "description": "Observações adicionais da viagem" },
+        "created_at": { "type": "string", "format": "date-time", "description": "Data de criação do registro" },
+        "updated_at": { "type": "string", "format": "date-time", "description": "Data de última atualização" }
+      },
+      "required": ["data_nf", "nota_fiscal", "status", "cliente_id", "frete", "total"]
+    },
+    "viagem_excluida": {
+      "title": "Viagem Excluída",
+      "description": "Histórico de viagens canceladas ou excluídas para auditoria",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Identificador único" },
+        "viagem_original_id": { "type": "string", "description": "ID da viagem deletada" },
+        "nota_fiscal": { "type": "string", "description": "Número da Nota Fiscal original" },
+        "cte": { "type": "integer", "description": "Número do CT-e original" },
+        "motorista_nome": { "type": "string", "description": "Nome do motorista original" },
+        "cliente_nome": { "type": "string", "description": "Razão Social do cliente original" },
+        "valor_total": { "type": "number", "description": "Valor total original" },
+        "motivo": { "type": "string", "description": "Motivo da exclusão" },
+        "data_exclusao": { "type": "string", "format": "date-time", "description": "Data em que a viagem foi excluída" },
+        "dados_completos": { "type": "string", "description": "Representação JSON/string dos dados completos da viagem no momento da exclusão" }
+      },
+      "required": ["viagem_original_id", "motivo", "data_exclusao"]
+    },
+    "produto": {
+      "title": "Produto",
+      "description": "Cadastro de produtos transportados",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do produto" },
+        "nome": { "type": "string", "description": "Nome do produto transportado" }
+      },
+      "required": ["nome"]
+    },
+    "motorista": {
+      "title": "Motorista",
+      "description": "Cadastro de motoristas e frotas vinculadas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do motorista" },
+        "nome": { "type": "string", "description": "Nome completo do motorista" },
+        "cm": { "type": "string", "description": "Código CM do motorista" },
+        "placas_carretas": { "type": "string", "description": "Placas padrão das carretas" },
+        "ativo": { "type": "boolean", "description": "Define se o motorista está ativo no painel" }
+      },
+      "required": ["nome"]
+    },
+    "cliente": {
+      "title": "Cliente",
+      "description": "Cadastro de clientes tomadores de frete",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do cliente" },
+        "razao_social": { "type": "string", "description": "Razão social ou Nome Fantasia" },
+        "cnpj": { "type": "string", "description": "CNPJ do cliente tomador" },
+        "filial": { "type": "string", "description": "Filial associada" },
+        "dias_vencimento": { "type": "integer", "description": "Quantidade padrão de dias para vencimento das parcelas" },
+        "tipo_vencimento": { "type": "string", "enum": ["DIAS", "QUINZENAL"], "description": "Modo de cálculo do vencimento" },
+        "quinzena_dia_15": { "type": "integer", "description": "Dia de vencimento para a primeira quinzena" },
+        "quinzena_dia_31": { "type": "integer", "description": "Dia de vencimento para a segunda quinzena" },
+        "pagamento_quinzenal": { "type": "boolean", "description": "Se o cliente possui pagamento quinzenal" },
+        "ativo": { "type": "boolean", "description": "Indica se o cliente está ativo comercialmente" }
+      },
+      "required": ["razao_social"]
+    },
+    "contato_cliente": {
+      "title": "Contato do Cliente",
+      "description": "Ponto de contato ou de faturamento de um cliente",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do contato" },
+        "cliente_id": { "type": "string", "description": "ID do cliente dono deste contato" },
+        "nome": { "type": "string", "description": "Nome do contato para cobrança/agendamento" },
+        "email": { "type": "string", "format": "email", "description": "Email para envio de faturas e CT-es" }
+      },
+      "required": ["cliente_id", "nome", "email"]
+    },
+    "tarifa": {
+      "title": "Tarifa BR",
+      "description": "Tabela de tarifas referenciais de rota de transporte",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID da tarifa" },
+        "versao": { "type": "string", "description": "Versão da tabela ou contrato" },
+        "origem_codigo": { "type": "string", "description": "Código IBGE ou interno de origem" },
+        "origem_municipio": { "type": "string", "description": "Cidade de origem da operação" },
+        "destino_codigo": { "type": "string", "description": "Código IBGE ou interno de destino" },
+        "destino_sigla": { "type": "string", "description": "Abreviatura ou código simplificado de destino" },
+        "tarifa": { "type": "number", "description": "Valor referencial por m³ ou tonelada" },
+        "estado_de": { "type": "string", "description": "UF de origem" },
+        "estado_para": { "type": "string", "description": "UF de destino" },
+        "tipo_operacao": { "type": "string", "description": "Tipo de frete (ex: Transferência, Distribuição)" },
+        "vigente": { "type": "boolean", "description": "Denota se a tarifa está ativa" }
+      },
+      "required": ["origem_municipio", "tarifa"]
+    },
+    "fatura_receber": {
+      "title": "Fatura a Receber",
+      "description": "Controle faturamento manual ou lote de cobrança",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID da fatura" },
+        "cliente": { "type": "string", "description": "Nome ou Razão Social do cliente faturado" },
+        "fatura": { "type": "string", "description": "Número do título ou número interno da fatura" },
+        "valor": { "type": "number", "description": "Valor nominal total devido" },
+        "vencimento": { "type": "string", "format": "date", "description": "Data final para adimplemento" },
+        "pago": { "type": "number", "description": "Valor líquido já recebido" },
+        "observacao": { "type": "string", "description": "Observações gerais das faturas" },
+        "status_fatura": { "type": "integer", "description": "Status da fatura (ex: 1 = aberto, 2 = pago parciamente, 3 = quitado)" },
+        "mes_ref": { "type": "string", "description": "Mês de referência faturado" }
+      },
+      "required": ["cliente", "fatura", "valor", "vencimento"]
+    },
+    "viagem_historico": {
+      "title": "Histórico de Viagem",
+      "description": "Logs detalhados de edições em cada viagem",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do log" },
+        "viagem_id": { "type": "string", "description": "ID da viagem auditada" },
+        "motivo": { "type": "string", "description": "Motivo geral da alteração" },
+        "detalhes": { "type": "string", "description": "Payload com antes/depois das alterações realizadas" },
+        "data_alteracao": { "type": "string", "format": "date-time", "description": "Timestamp do log" }
+      },
+      "required": ["viagem_id", "motivo", "data_alteracao"]
+    },
+    "historico_status": {
+      "title": "Histórico de Mudança de Status",
+      "description": "Controle de transição de status de pagamento",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do evento" },
+        "viagem_id": { "type": "string", "description": "ID da viagem vinculada" },
+        "status_anterior": { "type": "string", "description": "Status de onde partiu" },
+        "status_novo": { "type": "string", "description": "Status para onde evoluiu" },
+        "data_alteracao": { "type": "string", "format": "date-time", "description": "Timestamp da alteração" },
+        "usuario": { "type": "string", "description": "Nome de login do usuário operador" },
+        "observacao": { "type": "string", "description": "Contingência ou nota de alteração de fluxo" }
+      },
+      "required": ["viagem_id", "status_novo", "data_alteracao"]
+    },
+    "configuracao_relatorios_email": {
+      "title": "Configuração de Relatórios por E-mail",
+      "description": "Configurações globais de faturamento meta e horários de disparo de e-mails",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "meta_faturamento": { "type": "number" },
+        "horario_envio_1": { "type": "string" },
+        "horario_envio_2": { "type": "string" },
+        "ativo": { "type": "integer" },
+        "incluir_resumo_metas": { "type": "integer" },
+        "incluir_evolucao_diaria": { "type": "integer" },
+        "incluir_faturamento_motorista": { "type": "integer" },
+        "incluir_faturamento_cliente": { "type": "integer" }
+      },
+      "required": []
+    },
+    "destinatarios_relatorios_email": {
+      "title": "Destinatários de Relatórios por E-mail",
+      "description": "Lista de e-mails para envio automático dos relatórios de faturamento",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nome": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "ativo": { "type": "integer" }
+      },
+      "required": ["email"]
+    },
+    "relatorios_enviados_log": {
+      "title": "Log de Relatórios Enviados",
+      "description": "Registro de auditoria para os e-mails disparados pelo sistema",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "data_envio": { "type": "string", "format": "date-time" },
+        "destinatarios": { "type": "string" },
+        "assunto": { "type": "string" },
+        "status": { "type": "string" },
+        "erro": { "type": "string" },
+        "html_corpo": { "type": "string" }
+      },
+      "required": []
+    },
+    "usuarios_sistema": {
+      "title": "Usuários do Sistema",
+      "description": "Controle de acessos e permissões dos operadores no painel administrativo",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "username": { "type": "string" },
+        "senha": { "type": "string" },
+        "nome": { "type": "string" },
+        "role": { "type": "string" },
+        "visualizar_dashboard": { "type": "integer" },
+        "visualizar_calendario": { "type": "integer" },
+        "gerenciar_viagens": { "type": "integer" },
+        "gerenciar_clientes": { "type": "integer" },
+        "gerenciar_motoristas": { "type": "integer" },
+        "gerenciar_tarifas": { "type": "integer" },
+        "gerenciar_faturas": { "type": "integer" },
+        "ver_exclusoes": { "type": "integer" },
+        "gerenciar_configuracoes": { "type": "integer" },
+        "ativo": { "type": "integer" }
+      },
+      "required": ["username"]
+    }
+  },
+  "firestore": {
+    "viagens": {
+      "schema": "viagem",
+      "description": "Lista unificada de viagens realizadas no sistema"
+    },
+    "viagens_excluidas": {
+      "schema": "viagem_excluida",
+      "description": "Historial de cancelamento e remoções com backup de dados integrados"
+    },
+    "produtos": {
+      "schema": "produto",
+      "description": "Tabela de indexação de produtos cadastrados"
+    },
+    "motoristas": {
+      "schema": "motorista",
+      "description": "Fichas cadastrais dos motoristas e status de ativação"
+    },
+    "clientes": {
+      "schema": "cliente",
+      "description": "Fichas cadastrais dos tomadores de carga"
+    },
+    "contatos_cliente": {
+      "schema": "contato_cliente",
+      "description": "Lista de contatos de cobrança e avisos logísticos por cliente"
+    },
+    "tarifas_br": {
+      "schema": "tarifa",
+      "description": "Tabela de precificação referencial de transporte integrada"
+    },
+    "faturas_receber": {
+      "schema": "fatura_receber",
+      "description": "Títulos manuais ou agrupados de faturamento com amortização parcial ou total"
+    },
+    "viagem_historico": {
+      "schema": "viagem_historico",
+      "description": "Log de alterações retrofratárias individuais de viagem"
+    },
+    "historico_status": {
+      "schema": "historico_status",
+      "description": "Trilha de pagamento auditada do painel operacional"
+    },
+    "configuracao_relatorios_email": {
+      "schema": "configuracao_relatorios_email",
+      "description": "Parâmetros e horários para disparos de e-mail programados"
+    },
+    "destinatarios_relatorios_email": {
+      "schema": "destinatarios_relatorios_email",
+      "description": "Destinatários ativos de relatórios diários de faturamento"
+    },
+    "relatorios_enviados_log": {
+      "schema": "relatorios_enviados_log",
+      "description": "Logs de auditoria de e-mails enviados com sucesso ou erro"
+    },
+    "usuarios_sistema": {
+      "schema": "usuarios_sistema",
+      "description": "Tabela de credenciais e permissões detalhadas dos usuários do sistema"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --chart-bg: #ffffff;
+  --chart-border: #E2E8F0;
+  --chart-text: #0f172a;
+}
+.dark {
+  --chart-bg: #1e293b;
+  --chart-border: #334155;
+  --chart-text: #f8fafc;
+}
+.recharts-tooltip-wrapper .recharts-default-tooltip {
+  background-color: var(--chart-bg) !important;
+  border-color: var(--chart-border) !important;
+  color: var(--chart-text) !important;
+}
+
+:root {
+  --chart-cursor: #F1F5F9;
+}
+.dark {
+  --chart-cursor: rgba(255,255,255,0.05);
+}
+
+.recharts-tooltip-item {
+  color: var(--chart-text) !important;
+}

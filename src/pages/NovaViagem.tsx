@@ -1,0 +1,987 @@
+import React, { useState, useEffect } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, Check, ChevronRight, History, X } from "lucide-react";
+import { NumericFormat } from "react-number-format";
+import {
+  formatCurrency,
+  formatHistoryKey,
+  formatHistoryValue,
+} from "../lib/utils";
+
+const steps = [
+  { id: 1, name: "Dados Base", description: "NF, CT-e e Filial" },
+  { id: 2, name: "Veículo", description: "Motorista e Placas" },
+  { id: 3, name: "Rota & Produto", description: "Coleta, Destino e Carga" },
+  { id: 4, name: "Valores", description: "Frete e ICMS" },
+];
+
+export function NovaViagem() {
+  const navigate = useNavigate();
+  const { id } = useParams();
+  const isEditing = !!id;
+  const [currentStep, setCurrentStep] = useState(1);
+  const [motoristas, setMotoristas] = useState<{ id: number; nome: string }[]>(
+    [],
+  );
+  const [clientes, setClientes] = useState<
+    { id: number; razao_social: string }[]
+  >([]);
+  const [produtos, setProdutos] = useState<string[]>([]);
+
+  const [formData, setFormData] = useState({
+    data_nf: new Date().toISOString().split("T")[0],
+    nota_fiscal: "",
+    cte: "",
+    data_emissao_cte: "",
+    filial: "WORK-ES",
+    motorista_id: "",
+    motorista_nome: "",
+    cm: "",
+    placas_carretas: "",
+    cliente_id: "",
+    coleta: "",
+    destino: "",
+    produto: "",
+    quantidade: "",
+    tarifa_m3: "",
+    frete: "",
+    icms: "",
+    total: "",
+    percentual_icms: "12",
+    vencimento: "",
+    observacoes: "",
+  });
+  const [motivoAlteracao, setMotivoAlteracao] = useState("");
+  const [originalData, setOriginalData] = useState<any>(null);
+
+  const [showHistorico, setShowHistorico] = useState(false);
+  const [historico, setHistorico] = useState<any[]>([]);
+
+  useEffect(() => {
+    fetch("/api/motoristas")
+      .then((res) => res.json())
+      .then(setMotoristas)
+      .catch(console.error);
+    fetch("/api/clientes")
+      .then((res) => res.json())
+      .then(setClientes)
+      .catch(console.error);
+
+    fetch("/api/produtos")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data && data.length > 0) {
+          // Merge defaults with DB items, unique
+          setProdutos(prev => Array.from(new Set([...prev, ...data])));
+        }
+      })
+      .catch(console.error);
+
+    if (isEditing) {
+      fetch(`/api/viagens/${id}`)
+        .then((res) => res.json())
+        .then((data) => {
+          const loadedData = {
+            data_nf: data.data_nf || "",
+            nota_fiscal: data.nota_fiscal || "",
+            cte: data.cte || "",
+            data_emissao_cte: data.data_emissao_cte || "",
+            filial: data.filial || "WORK-ES",
+            motorista_id: data.motorista_id || "",
+            motorista_nome: data.motorista_nome || "",
+            cm: data.cm || "",
+            placas_carretas: data.placas_carretas || "",
+            cliente_id: data.cliente_id || "",
+            coleta: data.coleta || "",
+            destino: data.destino || "",
+            produto: data.produto || "",
+            quantidade: data.quantidade || "",
+            tarifa_m3: data.tarifa_m3 || "",
+            frete: data.frete || "",
+            icms: data.icms || "",
+            total: data.total || "",
+            percentual_icms:
+              data.percentual_icms !== undefined &&
+              data.percentual_icms !== null
+                ? (Number(data.percentual_icms) > 1 
+                    ? Number(data.percentual_icms).toString() 
+                    : (Number(data.percentual_icms) * 100).toString()
+                  )
+                : "12",
+            vencimento: data.vencimento || "",
+            observacoes: data.observacoes || "",
+          };
+          setOriginalData(loadedData);
+          setFormData(loadedData);
+        })
+        .catch(console.error);
+    }
+  }, [id, isEditing]);
+
+  const [showMotivoModal, setShowMotivoModal] = useState(false);
+
+  const loadHistorico = () => {
+    fetch(`/api/viagens/${id}/historico`)
+      .then((res) => res.json())
+      .then((data) => {
+        setHistorico(data);
+        setShowHistorico(true);
+      })
+      .catch(console.error);
+  };
+
+  const hasChanges =
+    isEditing &&
+    originalData &&
+    JSON.stringify(originalData) !== JSON.stringify(formData);
+
+  const handleChange = (
+    e: React.ChangeEvent<
+      HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+    >,
+  ) => {
+    const { name, value } = e.target;
+    setFormData((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleCalcular = () => {
+    const quant = parseFloat(formData.quantidade) || 0;
+    const frete = parseFloat(formData.frete) || 0;
+
+    // Tarifa M3 = Frete / Quantidade
+    const tarifa_m3 = quant > 0 ? frete / quant : 0;
+
+    // Aliquota informada no formulário (ex: 12 significa 12%)
+    const porcentagem = parseFloat(formData.percentual_icms) || 0;
+    // Converte para decimal
+    const aliquota = porcentagem / 100;
+
+    // Total com ICMS
+    // Formula: TOTAL = FRETE / (1 - aliq_icms)
+    // Se a aliquota for 100%, evitamos divisão por ZERO
+    const denominator = 1 - aliquota <= 0 ? 1 : 1 - aliquota;
+    const total = frete / denominator;
+
+    // ICMS = Total * aliq_icms (ou Total - Frete)
+    const icms = total * aliquota;
+
+    setFormData((prev) => ({
+      ...prev,
+      tarifa_m3: tarifa_m3.toFixed(4).replace(/\.?0+$/, "") || "0.00", // Keep some precision but strip trailing zero or fallback
+      icms: icms.toFixed(2),
+      total: total.toFixed(2),
+    }));
+  };
+
+  const executeSubmit = async () => {
+    try {
+      const url = isEditing ? `/api/viagens/${id}` : "/api/viagens";
+      const method = isEditing ? "PUT" : "POST";
+
+      const quant = parseFloat(formData.quantidade) || 0;
+      const frete = parseFloat(formData.frete) || 0;
+      const porcentagem = parseFloat(formData.percentual_icms) || 0;
+      const aliquota = porcentagem / 100;
+
+      const denominator = 1 - aliquota <= 0 ? 1 : 1 - aliquota;
+      const total = frete / denominator;
+      const icms = total * aliquota;
+      const tarifa_m3 = quant > 0 ? frete / quant : 0;
+
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...formData,
+          cte: parseInt(formData.cte) || null,
+          motorista_id: parseInt(formData.motorista_id) || null,
+          cliente_id: parseInt(formData.cliente_id) || null,
+          quantidade: quant,
+          tarifa_m3: tarifa_m3,
+          frete: frete,
+          icms: icms,
+          total: total,
+          percentual_icms: aliquota,
+          motivo_alteracao: motivoAlteracao,
+        }),
+      });
+      if (res.ok) {
+        navigate("/viagens");
+      } else {
+        const data = await res.json();
+        alert("Erro ao salvar: " + (data.error || "Desconhecido"));
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Erro de conexão ao salvar viagem");
+    }
+  };
+
+  const handleSubmit = () => {
+    if (hasChanges && (!motivoAlteracao || motivoAlteracao.trim() === "")) {
+      setShowMotivoModal(true);
+      return;
+    }
+    executeSubmit();
+  };
+
+  const renderStep = () => {
+    switch (currentStep) {
+      case 1:
+        return (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <h3 className="text-lg font-medium leading-6 text-slate-900 dark:text-slate-100">
+              Emissão e Documentos
+            </h3>
+            <div className="grid grid-cols-1 gap-y-6 gap-x-4 sm:grid-cols-6">
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="data_nf"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Data da NF
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="date"
+                    name="data_nf"
+                    id="data_nf"
+                    value={formData.data_nf}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="filial"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Filial
+                </label>
+                <div className="mt-1">
+                  <select
+                    id="filial"
+                    name="filial"
+                    value={formData.filial}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 bg-white dark:bg-slate-900"
+                  >
+                    <option>WORK-ES</option>
+                    <option>CVA-MG</option>
+                    <option>OMX-SP</option>
+                  </select>
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="nota_fiscal"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Nota Fiscal
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    name="nota_fiscal"
+                    id="nota_fiscal"
+                    value={formData.nota_fiscal}
+                    onChange={handleChange}
+                    placeholder="Ex: 248797/98"
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="cte"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Número do CT-e
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="number"
+                    name="cte"
+                    id="cte"
+                    value={formData.cte}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="data_emissao_cte"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Data de Emissão CT-e
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="date"
+                    name="data_emissao_cte"
+                    id="data_emissao_cte"
+                    value={formData.data_emissao_cte}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      case 2:
+        return (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <h3 className="text-lg font-medium leading-6 text-slate-900 dark:text-slate-100">
+              Dados do Veículo e Motorista
+            </h3>
+            <div className="grid grid-cols-1 gap-y-6 gap-x-4 sm:grid-cols-6">
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="motorista_nome"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Motorista
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    id="motorista_nome"
+                    name="motorista_nome"
+                    list="motoristas-list"
+                    value={formData.motorista_nome}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      const m = motoristas.find(x => x.nome === val);
+                      setFormData(prev => ({ 
+                        ...prev, 
+                        motorista_nome: val, 
+                        motorista_id: m ? String(m.id) : "",
+                        cm: m && m.cm && !prev.cm ? m.cm : prev.cm,
+                        placas_carretas: m && m.placas_carretas && !prev.placas_carretas ? m.placas_carretas : prev.placas_carretas
+                      }));
+                    }}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 bg-white dark:bg-slate-900"
+                    placeholder="Selecione ou digite um novo motorista"
+                  />
+                  <datalist id="motoristas-list">
+                    {motoristas.map((m) => (
+                      <option key={m.id} value={m.nome} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="cm"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Placa Cavalo (CM)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    name="cm"
+                    id="cm"
+                    value={formData.cm}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                    placeholder="Ex: ABC1D23"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="placas_carretas"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Placa Carreta(s)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    name="placas_carretas"
+                    id="placas_carretas"
+                    value={formData.placas_carretas}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                    placeholder="Ex: SFP0H62/RBH6A86"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      case 3:
+        return (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <h3 className="text-lg font-medium leading-6 text-slate-900 dark:text-slate-100">
+              Rota e Produto
+            </h3>
+            <div className="grid grid-cols-1 gap-y-6 gap-x-4 sm:grid-cols-6">
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="cliente_id"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Cliente (Tomador)
+                </label>
+                <div className="mt-1">
+                  <select
+                    id="cliente_id"
+                    name="cliente_id"
+                    value={formData.cliente_id}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 bg-white dark:bg-slate-900"
+                  >
+                    <option value="">Selecione um cliente...</option>
+                    {clientes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.razao_social}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="coleta"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Base Coleta (UF)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    name="coleta"
+                    id="coleta"
+                    value={formData.coleta}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                    placeholder="Ex: BAMAT, BA"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="destino"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Base Destino (UF)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    name="destino"
+                    id="destino"
+                    value={formData.destino}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                    placeholder="Ex: BAVIT, ES"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="produto"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Produto
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    id="produto"
+                    name="produto"
+                    list="produtos-list"
+                    value={formData.produto}
+                    onChange={(e) => setFormData(prev => ({ ...prev, produto: e.target.value.toUpperCase() }))}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 bg-white dark:bg-slate-900"
+                    placeholder="Selecione ou digite um novo produto"
+                  />
+                  <datalist id="produtos-list">
+                    {produtos.map(p => (
+                      <option key={p} value={p} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      case 4:
+        return (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <h3 className="text-lg font-medium leading-6 text-slate-900 dark:text-slate-100">
+              Valores e Cálculo
+            </h3>
+            <div className="grid grid-cols-1 gap-y-6 gap-x-4 sm:grid-cols-6">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="quantidade"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Quantidade (m³)
+                </label>
+                <div className="mt-1 relative rounded-xl shadow-sm">
+                  <NumericFormat
+                    name="quantidade"
+                    id="quantidade"
+                    value={formData.quantidade}
+                    onValueChange={(values) => {
+                      setFormData((prev) => ({
+                        ...prev,
+                        quantidade: values.value,
+                      }));
+                    }}
+                    thousandSeparator="."
+                    decimalSeparator=","
+                    decimalScale={3}
+                    fixedDecimalScale={true}
+                    allowNegative={false}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors pr-12 focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                    placeholder="0,000"
+                  />
+                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
+                    <span className="text-slate-500 dark:text-slate-400 sm:text-sm">m³</span>
+                  </div>
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="frete"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Frete Bruto (R$)
+                </label>
+                <div className="mt-1 relative rounded-xl shadow-sm">
+                  <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                    <span className="text-slate-500 dark:text-slate-400 sm:text-sm">R$</span>
+                  </div>
+                  <NumericFormat
+                    name="frete"
+                    id="frete"
+                    value={formData.frete}
+                    onValueChange={(values) => {
+                      setFormData((prev) => ({ ...prev, frete: values.value }));
+                    }}
+                    thousandSeparator="."
+                    decimalSeparator=","
+                    decimalScale={2}
+                    fixedDecimalScale={true}
+                    allowNegative={false}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors pl-10 focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border py-2 pr-3"
+                    placeholder="0,00"
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="percentual_icms"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Porc. ICMS (%)
+                </label>
+                <div className="mt-1 relative rounded-xl shadow-sm">
+                  <NumericFormat
+                    name="percentual_icms"
+                    id="percentual_icms"
+                    value={formData.percentual_icms}
+                    onValueChange={(values) => {
+                      setFormData((prev) => ({
+                        ...prev,
+                        percentual_icms: values.value,
+                      }));
+                    }}
+                    decimalSeparator=","
+                    decimalScale={2}
+                    fixedDecimalScale={true}
+                    allowNegative={false}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors pr-10 focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border py-2 px-3"
+                    placeholder="12,00"
+                  />
+                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
+                    <span className="text-slate-500 dark:text-slate-400 sm:text-sm">%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="sm:col-span-6 pt-4 border-t border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={handleCalcular}
+                  className="mb-4 inline-flex items-center rounded border border-transparent bg-slate-100 dark:bg-slate-800 px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-500 focus:ring-offset-2"
+                >
+                  Calcular Valores
+                </button>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Tarifa (R$/m³)
+                </label>
+                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100 border rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800/50">
+                  {formatCurrency(formData.tarifa_m3)}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                  ICMS Estimado
+                </label>
+                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100 border rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800/50">
+                  {formatCurrency(formData.icms)}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Total com ICMS
+                </label>
+                <div className="mt-1 text-xl font-bold border-2 border-emerald-500 rounded-xl px-3 py-1.5 text-emerald-700 bg-emerald-50">
+                  {formatCurrency(formData.total)}
+                </div>
+              </div>
+              <div className="sm:col-span-6 border-t border-slate-200 dark:border-slate-700 pt-6"></div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="vencimento"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Previsão de Recebimento
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="date"
+                    name="vencimento"
+                    id="vencimento"
+                    value={formData.vencimento}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="observacoes"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Observações Gerais
+                </label>
+                <div className="mt-1">
+                  <textarea
+                    id="observacoes"
+                    name="observacoes"
+                    rows={2}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                    placeholder="Outras observações úteis..."
+                    value={formData.observacoes}
+                    onChange={handleChange}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6 pb-20">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center space-x-4">
+          <button
+            onClick={() => navigate(-1)}
+            className="p-2.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm transition-colors"
+          >
+            <ArrowLeft className="h-5 w-5 border-none" />
+          </button>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {isEditing ? "Editar Viagem" : "Lançamento de Viagem"}
+          </h2>
+        </div>
+        {isEditing && (
+          <button
+            onClick={loadHistorico}
+            className="inline-flex items-center rounded-xl bg-indigo-50 dark:bg-indigo-500/10 px-4 py-2 text-sm font-bold text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 dark:bg-indigo-500/20 transition-colors"
+          >
+            <History className="mr-2 h-4 w-4" />
+            Timeline de Alterações
+          </button>
+        )}
+      </div>
+
+      <div className="bg-white dark:bg-slate-900 p-8 sm:p-10 shadow-sm rounded-3xl border border-slate-200 dark:border-slate-700">
+        <nav aria-label="Progress" className="mb-12">
+          <ol
+            role="list"
+            className="space-y-4 md:flex md:space-x-4 md:space-y-0"
+          >
+            {steps.map((step) => (
+              <li key={step.name} className="md:flex-1">
+                <button
+                  disabled={currentStep < step.id}
+                  onClick={() => setCurrentStep(step.id)}
+                  className="w-full text-left focus:outline-none group"
+                >
+                  <div
+                    className={`group flex flex-col rounded-xl px-4 py-3 transition-colors ${
+                      currentStep === step.id
+                        ? "bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100"
+                        : currentStep > step.id
+                          ? "bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100"
+                          : "bg-white dark:bg-slate-900 opacity-60"
+                    }`}
+                  >
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-widest mb-1 ${
+                        currentStep === step.id
+                          ? "text-indigo-600"
+                          : currentStep > step.id
+                            ? "text-slate-500 dark:text-slate-400 group-hover:text-slate-700 dark:text-slate-300"
+                            : "text-slate-400"
+                      }`}
+                    >
+                      Passo {step.id}
+                    </span>
+                    <span
+                      className={`text-sm font-bold ${currentStep === step.id ? "text-indigo-900" : "text-slate-700 dark:text-slate-300"}`}
+                    >
+                      {step.name}
+                    </span>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </nav>
+
+        <div className="min-h-[300px]">{renderStep()}</div>
+
+        <div className="mt-10 pt-8 flex justify-between border-t border-slate-100 dark:border-slate-700/50">
+          <button
+            type="button"
+            onClick={() => setCurrentStep((prev) => Math.max(1, prev - 1))}
+            disabled={currentStep === 1}
+            className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-bold text-slate-700 dark:text-slate-300 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 focus:outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            Anterior
+          </button>
+
+          {currentStep < steps.length ? (
+            <button
+              type="button"
+              onClick={() => setCurrentStep((prev) => prev + 1)}
+              className="inline-flex items-center rounded-xl border border-transparent bg-indigo-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 focus:outline-none transition-colors"
+            >
+              Próximo
+              <ChevronRight className="ml-2 -mr-1 h-5 w-5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSubmit}
+              className="inline-flex items-center rounded-xl border border-transparent bg-emerald-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 focus:outline-none transition-colors"
+            >
+              <Check className="mr-2 -ml-1 h-5 w-5" />
+              Salvar Viagem
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showHistorico && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xl w-full max-w-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center">
+                <History className="h-5 w-5 mr-2 text-indigo-600" />
+                Timelines de Alterações
+              </h3>
+              <button
+                onClick={() => setShowHistorico(false)}
+                className="text-slate-400 hover:text-slate-700 dark:text-slate-300"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto flex-1">
+              {historico.length === 0 ? (
+                <p className="text-center text-slate-500 dark:text-slate-400 py-8">
+                  Nenhuma alteração registrada para esta viagem.
+                </p>
+              ) : (
+                <div className="space-y-8 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-slate-200 before:to-transparent">
+                  {historico.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="relative flex items-center justify-between md:justify-normal md:odd:flex-row-reverse group is-active"
+                    >
+                      <div className="flex items-center justify-center w-10 h-10 rounded-full border-2 border-white bg-indigo-100 dark:bg-indigo-500/20 text-indigo-600 shrink-0 md:order-1 md:group-odd:-translate-x-1/2 md:group-even:translate-x-1/2 shadow-sm relative z-10">
+                        <History className="h-4 w-4" />
+                      </div>
+                      <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] p-4 rounded-2xl border border-slate-100 dark:border-slate-700/50 bg-white dark:bg-slate-900 shadow-sm hover:shadow-md transition-shadow">
+                        <div className="flex items-center justify-between space-x-2 mb-1">
+                          <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">
+                            Atualização
+                          </div>
+                          <time className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                            {new Date(item.data_alteracao).toLocaleString(
+                              "pt-BR",
+                            )}
+                          </time>
+                        </div>
+                        <div className="text-slate-700 dark:text-slate-300 text-sm mt-2">
+                          <span className="font-semibold block mb-1">
+                            Motivo:
+                          </span>
+                          <p className="bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-100 dark:border-slate-700/50">
+                            {item.motivo}
+                          </p>
+                        </div>
+                        {item.detalhes && (
+                          <div className="mt-3 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                            <span className="font-bold block mb-2">
+                              Alterações:
+                            </span>
+                            {(() => {
+                              try {
+                                const detalhes = JSON.parse(item.detalhes);
+                                const { antes, depois } = detalhes;
+                                const mudancas = Object.keys(depois).filter(
+                                  (key) =>
+                                    String(antes[key]) !==
+                                      String(depois[key]) &&
+                                    key !== "motivo_alteracao",
+                                );
+
+                                if (mudancas.length === 0)
+                                  return (
+                                    <span className="text-slate-400">
+                                      Nenhuma alteração nos dados detectada.
+                                    </span>
+                                  );
+
+                                return (
+                                  <ul className="space-y-2">
+                                    {mudancas.map((key) => (
+                                      <li
+                                        key={key}
+                                        className="flex flex-col border-b border-slate-100 dark:border-slate-700/50 pb-1 last:border-0 last:pb-0"
+                                      >
+                                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                                          {formatHistoryKey(key)}:
+                                        </span>
+                                        <div className="flex items-center space-x-2 mt-1">
+                                          <span
+                                            className="line-through text-red-500 bg-red-50 dark:bg-red-500/10 px-1 rounded truncate max-w-[200px]"
+                                            title={String(
+                                              antes[key] || "Vazio",
+                                            )}
+                                          >
+                                            {formatHistoryValue(
+                                              key,
+                                              antes[key],
+                                              motoristas,
+                                              clientes,
+                                            )}
+                                          </span>
+                                          <span className="text-slate-400">
+                                            →
+                                          </span>
+                                          <span
+                                            className="text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10 px-1 rounded truncate max-w-[200px]"
+                                            title={String(
+                                              depois[key] || "Vazio",
+                                            )}
+                                          >
+                                            {formatHistoryValue(
+                                              key,
+                                              depois[key],
+                                              motoristas,
+                                              clientes,
+                                            )}
+                                          </span>
+                                        </div>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                );
+                              } catch (e) {
+                                return <span>Erro ao ler detalhes</span>;
+                              }
+                            })()}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showMotivoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xl w-full max-w-lg overflow-hidden flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                Motivo da Alteração
+              </h3>
+              <button
+                onClick={() => setShowMotivoModal(false)}
+                className="text-slate-400 hover:text-slate-700 dark:text-slate-300 transition-colors"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-6">
+              <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
+                Como houve mudança nos dados originais, por favor justifique o
+                motivo para mantermos o acompanhamento desta alteração.
+              </p>
+              <textarea
+                id="motivoModalInput"
+                name="motivoModalInput"
+                rows={4}
+                className="block w-full rounded-xl border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-4 py-3"
+                placeholder="Ex: Correção da data, erro de digitação na NF, atraso reportado pelo cliente..."
+                value={motivoAlteracao}
+                onChange={(e) => setMotivoAlteracao(e.target.value)}
+                required
+              />
+              <div className="mt-6 flex items-center justify-end space-x-3">
+                <button
+                  type="button"
+                  onClick={() => setShowMotivoModal(false)}
+                  className="px-4 py-2 font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:text-slate-100 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!motivoAlteracao || motivoAlteracao.trim() === "") {
+                      alert("O motivo é obrigatório!");
+                      return;
+                    }
+                    setShowMotivoModal(false);
+                    executeSubmit();
+                  }}
+                  className="px-6 py-2 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 transition-colors shadow-sm"
+                >
+                  Confirmar e Salvar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
