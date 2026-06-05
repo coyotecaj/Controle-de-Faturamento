@@ -10,7 +10,7 @@ const app = initializeApp(firebaseConfig);
 setLogLevel("error");
 
 // Export Authentication and Firestore DB (using the configured custom Firestore Database ID)
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, (firebaseConfig as any).firestoreDatabaseId);
 export const auth = getAuth();
 
 // --- FIRESTORE ADVANCED ERROR DIAGNOSTIC HANDLERS ---

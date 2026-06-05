@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Upload, X, Check, FileCode2, AlertCircle, Copy } from "lucide-react";
 import { cn } from "../lib/utils";
+import { CteConflictModal, NfConflict } from "./CteConflictModal";
 
 export function XmlImportModal({
   isOpen,
@@ -17,9 +18,15 @@ export function XmlImportModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // States for duplicate checking conflict workflow
+  const [conflictQueue, setConflictQueue] = useState<NfConflict[]>([]);
+  const [currentConflictIdx, setCurrentConflictIdx] = useState<number>(0);
+
   useEffect(() => {
     if (isOpen) {
       setErrorMessage(null);
+      setConflictQueue([]);
+      setCurrentConflictIdx(0);
       fetch("/api/clientes")
         .then(res => res.json())
         .then(data => setClientes(data))
@@ -27,6 +34,8 @@ export function XmlImportModal({
     } else {
       setFilesData([]);
       setErrorMessage(null);
+      setConflictQueue([]);
+      setCurrentConflictIdx(0);
     }
   }, [isOpen]);
 
@@ -51,6 +60,39 @@ export function XmlImportModal({
         const nCT = getElementText("nCT");
         const dhEmi = getElementText("dhEmi").split("T")[0]; // YYYY-MM-DD
         const vTPrest = parseFloat(getElementText("vTPrest")) || 0;
+
+        // Extract CTe's own access key (44 digits)
+        const infCteEl = xml.getElementsByTagName("infCte")[0] || xml.getElementsByTagNameNS("*", "infCte")[0] ||
+                         xml.getElementsByTagName("infCTe")[0] || xml.getElementsByTagNameNS("*", "infCTe")[0];
+        let chave_cte = "";
+        if (infCteEl) {
+          const idAttr = infCteEl.getAttribute("Id") || infCteEl.getAttribute("id");
+          if (idAttr) {
+            chave_cte = idAttr.replace("CTe", "").trim();
+          }
+        }
+
+        // Extract referenced CTe key (present in complement / substitute XMLs)
+        let referenced_chave_cte = "";
+        const infCteCompEl = xml.getElementsByTagName("infCteComp")[0] || xml.getElementsByTagNameNS("*", "infCteComp")[0];
+        if (infCteCompEl) {
+          const chCteEl = infCteCompEl.getElementsByTagName("chCTe")[0] || infCteCompEl.getElementsByTagNameNS("*", "chCTe")[0];
+          if (chCteEl) referenced_chave_cte = chCteEl.textContent?.trim() || "";
+        }
+        if (!referenced_chave_cte) {
+          const infCteSubEl = xml.getElementsByTagName("infCteSub")[0] || xml.getElementsByTagNameNS("*", "infCteSub")[0];
+          if (infCteSubEl) {
+            const chCteEl = infCteSubEl.getElementsByTagName("chCTe")[0] || infCteSubEl.getElementsByTagNameNS("*", "chCTe")[0];
+            if (chCteEl) referenced_chave_cte = chCteEl.textContent?.trim() || "";
+          }
+        }
+        if (!referenced_chave_cte) {
+          const infCteAnuEl = xml.getElementsByTagName("infCteAnu")[0] || xml.getElementsByTagNameNS("*", "infCteAnu")[0];
+          if (infCteAnuEl) {
+            const chCteEl = infCteAnuEl.getElementsByTagName("chCTe")[0] || infCteAnuEl.getElementsByTagNameNS("*", "chCTe")[0];
+            if (chCteEl) referenced_chave_cte = chCteEl.textContent?.trim() || "";
+          }
+        }
 
         // Get NF-e if available in <infNFe><chave>
         const chave = getElementText("chave");
@@ -137,15 +179,30 @@ export function XmlImportModal({
         }
         if (quantidade > 1000) quantidade = quantidade / 1000; // convert L to m3
 
+        const is_supplementary = !!infCteCompEl;
+
         const parsed_pICMS = getElementText("pICMS");
         const raw_percentual_icms = parsed_pICMS ? parseFloat(parsed_pICMS) : 12;
         const total = vTPrest;
-        const aliquota = raw_percentual_icms / 100;
-        const parsed_vICMS = getElementText("vICMS");
-        const icms = parsed_vICMS ? parseFloat(parsed_vICMS) : (total * aliquota);
-        const frete = total - icms;
-        const tarifa_m3 = quantidade > 0 ? (frete / quantidade) : 0;
-        const percentual_icms = aliquota;
+        
+        let aliquota = raw_percentual_icms / 100;
+        let icms = 0;
+        let frete = 0;
+        let percentual_icms = 0;
+        let tarifa_m3 = 0;
+
+        if (is_supplementary) {
+          icms = 0;
+          frete = 0;
+          percentual_icms = 0;
+          tarifa_m3 = 0;
+        } else {
+          const parsed_vICMS = getElementText("vICMS");
+          icms = parsed_vICMS ? parseFloat(parsed_vICMS) : (total * aliquota);
+          frete = total - icms;
+          tarifa_m3 = quantidade > 0 ? (frete / quantidade) : 0;
+          percentual_icms = aliquota;
+        }
         
         // Find Cliente and rule
         const clienteDb = clientes.find(c => c.cnpj === tomadorCnpj);
@@ -220,6 +277,9 @@ export function XmlImportModal({
           data_nf: dhEmi,
           data_emissao_cte: dhEmi,
           cte: parseInt(nCT, 10),
+          chave_cte: chave_cte,
+          referenced_chave_cte: referenced_chave_cte,
+          is_supplementary: !!infCteCompEl,
           nota_fiscal: nota_fiscal,
           total: total.toFixed(2),
           frete: frete.toFixed(2),
@@ -367,12 +427,49 @@ export function XmlImportModal({
 
     setIsProcessing(true);
     try {
-      // Chunk the imports in groups of 50 to avoid timeouts and provide better feedback
+      const itemsToCheck = filesData.map(f => ({
+        cte: f.cte,
+        nota_fiscal: f.nota_fiscal,
+        chave_cte: f.chave_cte,
+        referenced_chave_cte: f.referenced_chave_cte,
+        is_supplementary: f.is_supplementary
+      })).filter(item => item.nota_fiscal || item.referenced_chave_cte);
+
+      const checkRes = await fetch("/api/viagens/verificar-nfs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: itemsToCheck }),
+      });
+
+      if (!checkRes.ok) {
+        throw new Error("Erro ao verificar duplicidade de Notas Fiscais no histórico.");
+      }
+
+      const { conflitos } = await checkRes.json();
+
+      if (conflitos && conflitos.length > 0) {
+        setConflictQueue(conflitos);
+        setCurrentConflictIdx(0);
+        setIsProcessing(false);
+        return;
+      }
+
+      await proceedWithSave(filesData);
+    } catch (err: any) {
+      console.error(err);
+      setErrorMessage(err.message || "Erro ao iniciar importação.");
+      setIsProcessing(false);
+    }
+  };
+
+  const proceedWithSave = async (dataToSave: any[]) => {
+    setIsProcessing(true);
+    try {
       const chunkSize = 50;
-      const totalItems = filesData.length;
+      const totalItems = dataToSave.length;
       
       for (let i = 0; i < totalItems; i += chunkSize) {
-        const chunk = filesData.slice(i, i + chunkSize);
+        const chunk = dataToSave.slice(i, i + chunkSize);
         const res = await fetch("/api/viagens/importar-xml", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -386,12 +483,88 @@ export function XmlImportModal({
       }
 
       onImportComplete();
+      window.dispatchEvent(new CustomEvent("duplicates-updated"));
       onClose();
     } catch (err: any) {
       console.error(err);
-      setErrorMessage(err.message || "Erro ao enviar dados.");
+      setErrorMessage(err.message || "Erro ao salvar CT-es.");
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleResolveConflict = async (option: 1 | 2 | 3 | 4) => {
+    const activeConflict = conflictQueue[currentConflictIdx];
+    if (!activeConflict) return;
+
+    const nfNum = activeConflict.nota_fiscal;
+    const novoCteNum = activeConflict.novo_cte;
+    const currentFilesData = [...filesData];
+    const primaryCteId = activeConflict.previousCtes[0]?.id || null;
+
+    let updatedFiles = currentFilesData;
+
+    if (option === 1) {
+      updatedFiles = currentFilesData.filter(f => String(f.cte) !== String(novoCteNum));
+      setFilesData(updatedFiles);
+      alert(`⚠️ Arquivo descartado: O CT-e de número ${novoCteNum} (NF ${nfNum || "não identificada"}) foi descartado e não será registrado.`);
+    } 
+    else if (option === 2) {
+      updatedFiles = currentFilesData.map(f => {
+        if (String(f.cte) === String(novoCteNum)) {
+          const extra: any = {};
+          if (activeConflict.existing_complement) {
+            extra.substitute_id = activeConflict.existing_complement.id;
+          }
+          return {
+            ...f,
+            is_complemento: true,
+            parent_cte_id: primaryCteId,
+            ...extra
+          };
+        }
+        return f;
+      });
+      setFilesData(updatedFiles);
+      if (activeConflict.existing_complement) {
+        alert(`♻️ Substituição de Complementar: O CT-e complementar nº ${activeConflict.existing_complement.cte} foi substituído pelo novo de número ${novoCteNum}.`);
+      } else {
+        alert(`✅ CT-e Complementar: O CT-e de número ${novoCteNum} foi registrado como complemento da Nota Fiscal nº ${nfNum || "não identificada"}.`);
+      }
+    } 
+    else if (option === 3) {
+      updatedFiles = currentFilesData.map(f => {
+        if (String(f.cte) === String(novoCteNum)) {
+          return {
+            ...f,
+            substitute_id: primaryCteId
+          };
+        }
+        return f;
+      });
+      setFilesData(updatedFiles);
+      alert(`🔄 CT-e Substituto: O CT-e de número ${novoCteNum} substituirá o registro anterior da Nota Fiscal nº ${nfNum || "não identificada"} no histórico.`);
+    } 
+    else if (option === 4) {
+      setConflictQueue([]);
+      setCurrentConflictIdx(0);
+      alert("❌ Operação cancelada pelo usuário. Nenhum dado foi salvo.");
+      return;
+    }
+
+    const nextIdx = currentConflictIdx + 1;
+    if (nextIdx < conflictQueue.length) {
+      setCurrentConflictIdx(nextIdx);
+    } else {
+      setConflictQueue([]);
+      setCurrentConflictIdx(0);
+      
+      if (updatedFiles.length > 0) {
+        await proceedWithSave(updatedFiles);
+      } else {
+        alert("⚠️ Todos os arquivos foram descartados.");
+        onClose();
+      }
     }
   };
 
@@ -682,6 +855,13 @@ export function XmlImportModal({
             </div>
           </div>
         </div>
+        <CteConflictModal
+          isOpen={conflictQueue.length > 0}
+          conflict={conflictQueue[currentConflictIdx]}
+          currentCount={currentConflictIdx + 1}
+          totalCount={conflictQueue.length}
+          onSelectOption={handleResolveConflict}
+        />
       </div>
   );
 }

@@ -93,7 +93,7 @@ export function Login({ onLoginSuccess }: LoginProps) {
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: "auto" }}
                   exit={{ opacity: 0, height: 0 }}
-                  className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-650 dark:text-red-400 text-xs font-semibold p-3.5 rounded-xl flex items-center gap-2 overflow-hidden"
+                  className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 text-xs font-semibold p-3.5 rounded-xl flex items-center gap-2 overflow-hidden"
                   id="login-error-alert"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />

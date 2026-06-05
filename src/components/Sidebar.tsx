@@ -43,6 +43,7 @@ export interface SidebarProps {
 export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: SidebarProps) {
   const location = useLocation();
   const [duplicateCount, setDuplicateCount] = useState(0);
+  const [isMotoristasHovered, setIsMotoristasHovered] = useState(false);
   const { logout, hasPermission } = useAuth();
 
   useEffect(() => {
@@ -50,18 +51,30 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
       // Only fetch duplicate count if user is permitted to manage trips
       if (!hasPermission("gerenciar_viagens")) return;
       try {
-        const [nfRes, cteRes] = await Promise.all([
+        const [nfRes, cteRes, compRes] = await Promise.all([
           fetch("/api/viagens/duplicadas-nf/count"),
-          fetch("/api/viagens/duplicadas-cte/count")
+          fetch("/api/viagens/duplicadas-cte/count"),
+          fetch("/api/viagens/diag-duplicate-complements/count").catch(() => null)
         ]);
         const nfData = await nfRes.json();
         const cteData = await cteRes.json();
-        setDuplicateCount((nfData.count || 0) + (cteData.count || 0));
+        const compData = compRes ? await compRes.json().catch(() => ({ count: 0 })) : { count: 0 };
+        setDuplicateCount((nfData.count || 0) + (cteData.count || 0) + (compData.count || 0));
       } catch (e) {
         console.error(e);
       }
     };
+    
     fetchCounts();
+
+    const handleUpdate = () => {
+      fetchCounts();
+    };
+
+    window.addEventListener("duplicates-updated", handleUpdate);
+    return () => {
+      window.removeEventListener("duplicates-updated", handleUpdate);
+    };
   }, [location.pathname, hasPermission]);
 
   const filteredNavigation = navigation.filter((item) => {
@@ -111,38 +124,126 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
             </>
           )}
         </div>
-        <div className={cn("flex-1 overflow-y-auto py-6", isCollapsed ? "px-2" : "px-4")}>
+        <div className={cn("flex-1 overflow-visible py-6", isCollapsed ? "px-2" : "px-4")}>
           <nav className="flex flex-col space-y-2">
             {filteredNavigation.map((item) => {
               const isActive =
                 location.pathname === item.href ||
                 (item.href !== "/" && location.pathname.startsWith(item.href));
-              return (
-                <Link
-                  target="_self"
-                  key={item.name}
-                  to={item.href}
-                  title={isCollapsed ? item.name : undefined}
-                  className={cn(
-                    isActive
-                      ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
-                      : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
-                    "group flex items-center rounded-xl transition-all duration-200 tracking-tight",
-                    isCollapsed ? "justify-center p-3 h-12 w-12 mx-auto" : "px-4 py-3 text-sm font-bold"
+              const isMotoristas = item.href === "/motoristas";
+              const showSubmenu = isMotoristas && isMotoristasHovered;
+
+              const itemContent = (
+                <React.Fragment>
+                  {isMotoristas ? (
+                    <div
+                      title={isCollapsed ? item.name : undefined}
+                      className={cn(
+                        isActive
+                          ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
+                          : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
+                        "group flex items-center rounded-xl transition-all duration-200 tracking-tight cursor-default select-none",
+                        isCollapsed ? "justify-center p-3 h-12 w-12 mx-auto" : "px-4 py-3 text-sm font-bold"
+                      )}
+                    >
+                      <item.icon
+                        className={cn(
+                          isActive
+                            ? "text-indigo-600 dark:text-indigo-400"
+                            : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                          "flex-shrink-0 h-5 w-5 transition-colors duration-200",
+                          isCollapsed ? "mr-0" : "mr-3"
+                        )}
+                        aria-hidden="true"
+                      />
+                      {!isCollapsed && <span>{item.name}</span>}
+                    </div>
+                  ) : (
+                    <Link
+                      target="_self"
+                      to={item.href}
+                      title={isCollapsed ? item.name : undefined}
+                      className={cn(
+                        isActive
+                          ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
+                          : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
+                        "group flex items-center rounded-xl transition-all duration-200 tracking-tight",
+                        isCollapsed ? "justify-center p-3 h-12 w-12 mx-auto" : "px-4 py-3 text-sm font-bold"
+                      )}
+                    >
+                      <item.icon
+                        className={cn(
+                          isActive
+                            ? "text-indigo-600 dark:text-indigo-400"
+                            : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                          "flex-shrink-0 h-5 w-5 transition-colors duration-200",
+                          isCollapsed ? "mr-0" : "mr-3"
+                        )}
+                        aria-hidden="true"
+                      />
+                      {!isCollapsed && <span>{item.name}</span>}
+                    </Link>
                   )}
-                >
-                  <item.icon
-                    className={cn(
-                      isActive
-                        ? "text-indigo-600 dark:text-indigo-400"
-                        : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
-                      "flex-shrink-0 h-5 w-5 transition-colors duration-200",
-                      isCollapsed ? "mr-0" : "mr-3"
-                    )}
-                    aria-hidden="true"
-                  />
-                  {!isCollapsed && <span>{item.name}</span>}
-                </Link>
+                  {showSubmenu && (
+                    <div
+                      className="absolute left-full top-1/2 -translate-y-1/2 pl-3 z-50 select-none animate-in fade-in slide-in-from-left-2 duration-150"
+                    >
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl rounded-2xl p-1.5 flex items-center gap-1 relative">
+                        {/* Triangle Pointer pointing left */}
+                        <div className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white dark:bg-slate-900 border-b border-l border-slate-200 dark:border-slate-800 rotate-45" />
+
+                        <div className="relative flex items-center gap-1">
+                          <Link
+                            target="_self"
+                            to="/motoristas"
+                            className={cn(
+                              location.pathname === "/motoristas"
+                                ? "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 font-extrabold"
+                                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100",
+                              "flex items-center px-3 py-2 text-xs rounded-xl transition-colors font-bold font-sans tracking-tight whitespace-nowrap"
+                            )}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-current mr-2 shrink-0" />
+                            Lista
+                          </Link>
+                          <div className="w-[1px] h-4 bg-slate-200 dark:bg-slate-800 shrink-0 mx-0.5" />
+                          <Link
+                            target="_self"
+                            to="/motoristas/infracoes"
+                            className={cn(
+                              location.pathname === "/motoristas/infracoes"
+                                ? "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 font-extrabold"
+                                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100",
+                              "flex items-center px-3 py-2 text-xs rounded-xl transition-colors font-bold font-sans tracking-tight whitespace-nowrap"
+                            )}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-current mr-2 shrink-0" />
+                            Infrações
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </React.Fragment>
+              );
+
+              if (isMotoristas) {
+                return (
+                  <div
+                    key={item.name}
+                    onMouseEnter={() => setIsMotoristasHovered(true)}
+                    onMouseLeave={() => setIsMotoristasHovered(false)}
+                    className="relative flex flex-col"
+                  >
+                    {itemContent}
+                  </div>
+                );
+              }
+
+              return (
+                <React.Fragment key={item.name}>
+                  {itemContent}
+                </React.Fragment>
               );
             })}
 
@@ -279,30 +380,87 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
                     const isActive =
                       location.pathname === item.href ||
                       (item.href !== "/" && location.pathname.startsWith(item.href));
+                    const showSubmenuMobile = item.href === "/motoristas";
+                    const isMotoristasMobile = item.href === "/motoristas";
                     return (
-                      <Link
-                        target="_self"
-                        key={item.name}
-                        to={item.href}
-                        onClick={onCloseMobile}
-                        className={cn(
-                          isActive
-                            ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
-                            : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
-                          "group flex items-center px-4 py-3 text-sm font-bold rounded-xl transition-all duration-200 tracking-tight"
+                      <React.Fragment key={item.name}>
+                        {isMotoristasMobile ? (
+                          <div
+                            className={cn(
+                              isActive
+                                ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
+                                : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
+                              "group flex items-center px-4 py-3 text-sm font-bold rounded-xl transition-all duration-200 tracking-tight cursor-default select-none"
+                            )}
+                          >
+                            <item.icon
+                              className={cn(
+                                isActive
+                                  ? "text-indigo-600 dark:text-indigo-400"
+                                  : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                                "flex-shrink-0 h-5 w-5 mr-3 transition-colors duration-200"
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span>{item.name}</span>
+                          </div>
+                        ) : (
+                          <Link
+                            target="_self"
+                            to={item.href}
+                            onClick={onCloseMobile}
+                            className={cn(
+                              isActive
+                                ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
+                                : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
+                              "group flex items-center px-4 py-3 text-sm font-bold rounded-xl transition-all duration-200 tracking-tight"
+                            )}
+                          >
+                            <item.icon
+                              className={cn(
+                                isActive
+                                  ? "text-indigo-600 dark:text-indigo-400"
+                                  : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                                "flex-shrink-0 h-5 w-5 mr-3 transition-colors duration-200"
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span>{item.name}</span>
+                          </Link>
                         )}
-                      >
-                        <item.icon
-                          className={cn(
-                            isActive
-                              ? "text-indigo-600 dark:text-indigo-400"
-                              : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
-                            "flex-shrink-0 h-5 w-5 mr-3 transition-colors duration-200"
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span>{item.name}</span>
-                      </Link>
+                        {showSubmenuMobile && (
+                          <div className="pl-12 pr-2 py-1 space-y-1 bg-slate-50/40 dark:bg-slate-800/20 rounded-xl mt-1 select-none">
+                            <Link
+                              target="_self"
+                              to="/motoristas"
+                              onClick={onCloseMobile}
+                              className={cn(
+                                location.pathname === "/motoristas"
+                                  ? "text-indigo-600 dark:text-indigo-400 font-extrabold"
+                                  : "text-slate-400 hover:text-slate-900 dark:hover:text-slate-100",
+                                "flex items-center py-1.5 text-xs font-bold font-sans tracking-tight"
+                              )}
+                            >
+                              <span className="w-1 h-1 rounded-full bg-current mr-2 shrink-0" />
+                              Lista
+                            </Link>
+                            <Link
+                              target="_self"
+                              to="/motoristas/infracoes"
+                              onClick={onCloseMobile}
+                              className={cn(
+                                location.pathname === "/motoristas/infracoes"
+                                  ? "text-indigo-650 dark:text-indigo-400 font-extrabold"
+                                  : "text-slate-400 hover:text-slate-900 dark:hover:text-slate-100",
+                                "flex items-center py-1.5 text-xs font-bold font-sans tracking-tight"
+                              )}
+                            >
+                              <span className="w-1 h-1 rounded-full bg-current mr-2 shrink-0" />
+                              Infrações
+                            </Link>
+                          </div>
+                        )}
+                      </React.Fragment>
                     );
                   })}
 

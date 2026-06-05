@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import * as XLSX from "xlsx";
+import { NumericFormat } from "react-number-format";
 import {
   Settings,
   Trash2,
@@ -379,6 +380,11 @@ export function Configuracoes() {
     faturas_receber: true,
     viagem_historico: true,
     historico_status: true,
+    infracoes: true,
+    usuarios_sistema: true,
+    configuracao_relatorios_email: true,
+    destinatarios_relatorios_email: true,
+    relatorios_enviados_log: true,
   });
 
   const handleToggleExportOption = (key: keyof typeof exportOptions) => {
@@ -400,7 +406,53 @@ export function Configuracoes() {
       faturas_receber: value,
       viagem_historico: value,
       historico_status: value,
+      infracoes: value,
+      usuarios_sistema: value,
+      configuracao_relatorios_email: value,
+      destinatarios_relatorios_email: value,
+      relatorios_enviados_log: value,
     });
+  };
+
+  const getSafeExportRows = (key: string, rows: any[]) => {
+    if (rows && rows.length > 0) {
+      return rows;
+    }
+    // If the table is empty, return a placeholder row so that SheetJS can successfully write the spreadsheet
+    switch (key) {
+      case "viagens":
+        return [{ "Mensagem": "Sem registros de viagens cadastrados" }];
+      case "viagens_excluidas":
+        return [{ "Mensagem": "Sem registros de exclusoes" }];
+      case "produtos":
+        return [{ "Mensagem": "Sem produtos cadastrados" }];
+      case "motoristas":
+        return [{ "Mensagem": "Sem motoristas cadastrados" }];
+      case "clientes":
+        return [{ "Mensagem": "Sem clientes cadastrados" }];
+      case "contatos_cliente":
+        return [{ "Mensagem": "Sem contatos cadastrados" }];
+      case "tarifas_br":
+        return [{ "Mensagem": "Sem tarifas cadastradas" }];
+      case "faturas_receber":
+        return [{ "Mensagem": "Sem faturas cadastradas" }];
+      case "viagem_historico":
+        return [{ "Mensagem": "Sem alteracoes de historico" }];
+      case "historico_status":
+        return [{ "Mensagem": "Sem historico de status" }];
+      case "infracoes":
+        return [{ "Mensagem": "Sem infracoes cadastradas" }];
+      case "usuarios_sistema":
+        return [{ "Mensagem": "Sem usuarios do sistema" }];
+      case "configuracao_relatorios_email":
+        return [{ "Mensagem": "Sem configuracao de relatorios de email" }];
+      case "destinatarios_relatorios_email":
+        return [{ "Mensagem": "Sem destinatarios de relatorios de email" }];
+      case "relatorios_enviados_log":
+        return [{ "Mensagem": "Sem logs de envio de email" }];
+      default:
+        return [{ "Mensagem": "Sem dados para exportar" }];
+    }
   };
 
   const handleExportBackup = async () => {
@@ -435,7 +487,14 @@ export function Configuracoes() {
 
       const res = await fetch(url);
       if (!res.ok) {
-        throw new Error("Falha ao obter os dados do servidor.");
+        let errMsg = "Falha ao obter os dados do servidor.";
+        try {
+          const errData = await res.json();
+          if (errData && errData.error) {
+            errMsg = errData.error;
+          }
+        } catch (_) {}
+        throw new Error(errMsg);
       }
       const data = await res.json();
 
@@ -453,13 +512,46 @@ export function Configuracoes() {
         { key: "faturas_receber", name: "Faturas" },
         { key: "viagem_historico", name: "Viagem_Historico" },
         { key: "historico_status", name: "Historico_Status" },
+        { key: "infracoes", name: "Infracoes" },
+        { key: "usuarios_sistema", name: "Usuarios_Sistema" },
+        { key: "configuracao_relatorios_email", name: "Config_Email" },
+        { key: "destinatarios_relatorios_email", name: "Destinatarios_Email" },
+        { key: "relatorios_enviados_log", name: "Logs_Envio_Email" },
       ];
 
       let exportedSheetsCount = 0;
       sheets.forEach((sheet) => {
         if (exportOptions[sheet.key as keyof typeof exportOptions]) {
-          const rows = data[sheet.key] || [];
-          const ws = XLSX.utils.json_to_sheet(rows);
+          const rawRows = data[sheet.key] || [];
+          const rows = getSafeExportRows(sheet.key, rawRows);
+          
+          // Truncate cell contents exceeding Excel's 32,767 character limit to prevent export failure
+          const cleanRows = rows.map((row: any) => {
+            const cleanRow: any = {};
+            for (const colKey in row) {
+              if (Object.prototype.hasOwnProperty.call(row, colKey)) {
+                let val = row[colKey];
+                if (val !== null && val !== undefined) {
+                  if (typeof val === "string") {
+                    if (val.length > 32700) {
+                      val = val.substring(0, 32700) + "... [Texto truncado, limite do Excel atingido]";
+                    }
+                  } else if (typeof val === "object") {
+                    try {
+                      const stringified = JSON.stringify(val);
+                      if (stringified.length > 32700) {
+                        val = stringified.substring(0, 32700) + "... [JSON truncado, limite do Excel atingido]";
+                      }
+                    } catch (_) {}
+                  }
+                }
+                cleanRow[colKey] = val;
+              }
+            }
+            return cleanRow;
+          });
+
+          const ws = XLSX.utils.json_to_sheet(cleanRows);
           XLSX.utils.book_append_sheet(wb, ws, sheet.name);
           exportedSheetsCount++;
         }
@@ -477,7 +569,32 @@ export function Configuracoes() {
         fileName = `copia_seguranca_work_transportes_${startDate}_a_${endDate}.xlsx`;
       }
 
-      XLSX.writeFile(wb, fileName);
+      // Manual fallback utilizing a robust Blob download mechanism to bypass sandbox iframe download blocks
+      const woptsObj: any = { bookType: 'xlsx', bookSST: false, type: 'binary' };
+      const wbout = XLSX.write(wb, woptsObj);
+      
+      const s2ab = (s: string) => {
+        const buf = new ArrayBuffer(s.length);
+        const view = new Uint8Array(buf);
+        for (let i = 0; i < s.length; i++) view[i] = s.charCodeAt(i) & 0xFF;
+        return buf;
+      };
+
+      const blob = new Blob([s2ab(wbout)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const downloadUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = downloadUrl;
+      a.download = fileName;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      
+      // Delay removal slightly so the browser registers the click event before removing it
+      setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(downloadUrl);
+      }, 100);
+
       setBackupSuccess(
         usePeriodFilter 
           ? `Cópia de segurança (${startDate} a ${endDate}) exportada com sucesso em formato de planilha (.xlsx)!`
@@ -525,7 +642,12 @@ export function Configuracoes() {
           "Tarifas": "tarifas_br",
           "Faturas": "faturas_receber",
           "Viagem_Historico": "viagem_historico",
-          "Historico_Status": "historico_status"
+          "Historico_Status": "historico_status",
+          "Infracoes": "infracoes",
+          "Usuarios_Sistema": "usuarios_sistema",
+          "Config_Email": "configuracao_relatorios_email",
+          "Destinatarios_Email": "destinatarios_relatorios_email",
+          "Logs_Envio_Email": "relatorios_enviados_log"
         };
 
         let sheetsCount = 0;
@@ -765,7 +887,7 @@ export function Configuracoes() {
                           usr.role === "ADMIN" 
                             ? "bg-purple-100 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400 border border-purple-200/30" 
                             : usr.role === "VISUALIZADOR"
-                            ? "bg-slate-100 dark:bg-slate-800 text-slate-650 dark:text-slate-400 border border-slate-200/30"
+                            ? "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200/30"
                             : "bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border border-blue-200/30"
                         }`}>
                           {usr.role || "OPERADOR"}
@@ -929,7 +1051,7 @@ export function Configuracoes() {
                       value={userForm.username}
                       onChange={(e) => setUserForm(prev => ({ ...prev, username: e.target.value }))}
                       placeholder="Ex: joao.transportes"
-                      className="block w-full border border-slate-200 dark:border-slate-750 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-955 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="block w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-900 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                     />
                   </div>
                   <div className="space-y-1">
@@ -942,7 +1064,7 @@ export function Configuracoes() {
                       value={userForm.senha}
                       onChange={(e) => setUserForm(prev => ({ ...prev, senha: e.target.value }))}
                       placeholder="Sua senha secreta"
-                      className="block w-full border border-slate-200 dark:border-slate-755 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-955 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                      className="block w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-900 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                     />
                   </div>
                 </div>
@@ -958,7 +1080,7 @@ export function Configuracoes() {
                       value={userForm.nome}
                       onChange={(e) => setUserForm(prev => ({ ...prev, nome: e.target.value }))}
                       placeholder="Ex: João Silva de Souza"
-                      className="block w-full border border-slate-200 dark:border-slate-755 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-955 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                      className="block w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-900 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                     />
                   </div>
                 </div>
@@ -972,7 +1094,7 @@ export function Configuracoes() {
                       value={userForm.role}
                       disabled={userForm.username.toLowerCase() === "admin"}
                       onChange={(e) => setUserForm(prev => ({ ...prev, role: e.target.value }))}
-                      className="block w-full border border-slate-200 dark:border-slate-750 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-955 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all cursor-pointer"
+                      className="block w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-900 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all cursor-pointer"
                     >
                       <option value="OPERADOR" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">Operador de Viagens</option>
                       <option value="ADMIN" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">Administrador (Total)</option>
@@ -988,7 +1110,7 @@ export function Configuracoes() {
                       value={userForm.ativo ? "true" : "false"}
                       disabled={userForm.username.toLowerCase() === "admin"}
                       onChange={(e) => setUserForm(prev => ({ ...prev, ativo: e.target.value === "true" }))}
-                      className="block w-full border border-slate-200 dark:border-slate-750 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-955 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all cursor-pointer"
+                      className="block w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-900 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all cursor-pointer"
                     >
                       <option value="true" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">Conta Ativa (Pode Logar)</option>
                       <option value="false" className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">Conta Inativa (Bloqueada)</option>
@@ -1150,6 +1272,11 @@ export function Configuracoes() {
                     { key: "faturas_receber", label: "Faturas" },
                     { key: "viagem_historico", label: "Histórico Viagem" },
                     { key: "historico_status", label: "Log de Status" },
+                    { key: "infracoes", label: "Infracoes & Multas" },
+                    { key: "usuarios_sistema", label: "Usuários do Sistema" },
+                    { key: "configuracao_relatorios_email", label: "Ajuste Envio E-mail" },
+                    { key: "destinatarios_relatorios_email", label: "Contatos E-mail Relat." },
+                    { key: "relatorios_enviados_log", label: "Logs de E-mail" },
                   ].map((tbl) => (
                     <label
                       key={tbl.key}
@@ -1289,7 +1416,7 @@ export function Configuracoes() {
         <div className="px-6 py-4 bg-amber-500/5 dark:bg-amber-500/10 border-t border-slate-100 dark:border-slate-800/50 flex items-start space-x-2 text-[11px] text-amber-700 dark:text-amber-400 leading-normal">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            <strong>Observação Importante:</strong> Certifique-se de que as abas do arquivo mantêm os nomes originais (<em>Viagens, Exclusoes, Produtos, Motoristas, Clientes, Contatos, Tarifas, Faturas, Viagem_Historico, Historico_Status</em>) para garantir uma restauração bem-sucedida.
+            <strong>Observação Importante:</strong> Certifique-se de que as abas do arquivo mantêm os nomes originais (<em>Viagens, Exclusoes, Produtos, Motoristas, Clientes, Contatos, Tarifas, Faturas, Viagem_Historico, Historico_Status, Infracoes, Usuarios_Sistema, Config_Email, Destinatarios_Email, Logs_Envio_Email</em>) para garantir uma restauração bem-sucedida.
           </span>
         </div>
       </div>
@@ -1364,12 +1491,21 @@ export function Configuracoes() {
                     <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block">
                       Meta de Faturamento Mensal (R$)
                     </label>
-                    <input
-                      type="number"
+                    <NumericFormat
                       value={emailConfig.meta_faturamento}
-                      onChange={(e) => setEmailConfig({ ...emailConfig, meta_faturamento: parseFloat(e.target.value) || 0 })}
+                      onValueChange={(values) => {
+                        setEmailConfig({
+                          ...emailConfig,
+                          meta_faturamento: values.value !== "" ? parseFloat(values.value) : 0,
+                        });
+                      }}
+                      thousandSeparator="."
+                      decimalSeparator=","
+                      decimalScale={2}
+                      fixedDecimalScale={true}
+                      allowNegative={false}
                       className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500"
-                      placeholder="6000000"
+                      placeholder="6.000.000,00"
                     />
                     <span className="text-[10px] text-slate-400 italic block">
                       Valor de referência no gráfico de metas do e-mail.

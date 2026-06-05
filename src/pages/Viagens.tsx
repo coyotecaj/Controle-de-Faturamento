@@ -19,6 +19,8 @@ interface Viagem {
   data_nf: string;
   nota_fiscal: string;
   cte: number;
+  chave_cte?: string;
+  parent_cte_id?: number | null;
   status: string;
   motorista_nome: string;
   cliente_nome: string;
@@ -27,6 +29,7 @@ interface Viagem {
   icms?: number;
   total: number;
   observacoes?: string;
+  vencimento?: string;
 }
 
 export function Viagens() {
@@ -41,6 +44,7 @@ export function Viagens() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+  const [tipoCteFilter, setTipoCteFilter] = useState<"Todos" | "Origens" | "Complementos">("Todos");
   const [selectedViagem, setSelectedViagem] = useState<Viagem | null>(null);
   const [historico, setHistorico] = useState<any[]>([]);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -70,18 +74,29 @@ export function Viagens() {
 
     const fetchCounts = async () => {
       try {
-        const [nfRes, cteRes] = await Promise.all([
+        const [nfRes, cteRes, compRes] = await Promise.all([
           fetch("/api/viagens/duplicadas-nf/count"),
-          fetch("/api/viagens/duplicadas-cte/count")
+          fetch("/api/viagens/duplicadas-cte/count"),
+          fetch("/api/viagens/diag-duplicate-complements/count")
         ]);
         const nfData = await nfRes.json();
         const cteData = await cteRes.json();
-        setDuplicateCount((nfData.count || 0) + (cteData.count || 0));
+        const compData = await compRes.json();
+        setDuplicateCount((nfData.count || 0) + (cteData.count || 0) + (compData.count || 0));
       } catch (e) {
         console.error(e);
       }
     };
     fetchCounts();
+
+    const handleUpdate = () => {
+      fetchCounts();
+    };
+
+    window.addEventListener("duplicates-updated", handleUpdate);
+    return () => {
+      window.removeEventListener("duplicates-updated", handleUpdate);
+    };
   }, []);
 
   const fetchViagens = () => {
@@ -151,16 +166,51 @@ export function Viagens() {
 
   const { availableMotoristas, availableClientes } = getFilteredOptions();
 
-  const filteredViagens = viagens.filter((viagem) => {
-    // Search filter
-    const matchesSearch = !searchTerm || 
-      viagem.nota_fiscal?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      String(viagem.cte).toLowerCase().includes(searchTerm.toLowerCase()) ||
-      viagem.motorista_nome?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      viagem.cliente_nome?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      viagem.destino?.toLowerCase().includes(searchTerm.toLowerCase());
+  // Precalculate matched IDs for family relationships when searching
+  const matchedIdsSet = new Set<number>();
+  if (searchTerm) {
+    const term = searchTerm.toLowerCase().trim();
+    const directMatches = viagens.filter((v) => {
+      return (
+        v.nota_fiscal?.toLowerCase().includes(term) ||
+        String(v.cte).toLowerCase().includes(term) ||
+        v.chave_cte?.toLowerCase().includes(term) ||
+        v.motorista_nome?.toLowerCase().includes(term) ||
+        v.cliente_nome?.toLowerCase().includes(term) ||
+        v.destino?.toLowerCase().includes(term)
+      );
+    });
 
-    if (!matchesSearch) return false;
+    directMatches.forEach((dm) => {
+      matchedIdsSet.add(dm.id);
+      if (dm.parent_cte_id) {
+        matchedIdsSet.add(dm.parent_cte_id);
+      }
+      viagens.forEach((v) => {
+        if (v.parent_cte_id === dm.id) {
+          matchedIdsSet.add(v.id);
+        }
+        if (dm.parent_cte_id && v.parent_cte_id === dm.parent_cte_id) {
+          matchedIdsSet.add(v.id);
+        }
+        if (dm.nota_fiscal && v.nota_fiscal && v.nota_fiscal.toLowerCase().trim() === dm.nota_fiscal.toLowerCase().trim()) {
+          matchedIdsSet.add(v.id);
+        }
+        if (dm.cte && v.cte === dm.cte) {
+          matchedIdsSet.add(v.id);
+        }
+        if (dm.chave_cte && v.chave_cte && v.chave_cte.toLowerCase().trim() === dm.chave_cte.toLowerCase().trim()) {
+          matchedIdsSet.add(v.id);
+        }
+      });
+    });
+  }
+
+  const baseFilteredViagens = viagens.filter((viagem) => {
+    // Search filter with link awareness
+    if (searchTerm && !matchedIdsSet.has(viagem.id)) {
+      return false;
+    }
 
     // Decendio filter
     if (decendioFilter !== "Todos os decêndios") {
@@ -192,6 +242,35 @@ export function Viagens() {
       if (statusFilter === "Vencido" && !isExpired) return false;
     }
 
+    return true;
+  });
+
+  // Calculate statistics reactive to active filters (clients, drivers, search, dates, status)
+  const totalGeral = baseFilteredViagens.reduce((sum, v) => sum + (v.total || 0), 0);
+  const countGeral = baseFilteredViagens.length;
+
+  const totalOrigens = baseFilteredViagens
+    .filter(v => viagens.some(child => child.parent_cte_id === v.id))
+    .reduce((sum, v) => sum + (v.total || 0), 0);
+  const countOrigens = baseFilteredViagens
+    .filter(v => viagens.some(child => child.parent_cte_id === v.id))
+    .length;
+
+  const totalComplementos = baseFilteredViagens
+    .filter(v => v.parent_cte_id !== null && v.parent_cte_id !== undefined)
+    .reduce((sum, v) => sum + (v.total || 0), 0);
+  const countComplementos = baseFilteredViagens
+    .filter(v => v.parent_cte_id !== null && v.parent_cte_id !== undefined)
+    .length;
+
+  // Apply final type of CT-e filter
+  const filteredViagens = baseFilteredViagens.filter((viagem) => {
+    if (tipoCteFilter === "Origens") {
+      return viagens.some(child => child.parent_cte_id === viagem.id);
+    }
+    if (tipoCteFilter === "Complementos") {
+      return viagem.parent_cte_id !== null && viagem.parent_cte_id !== undefined;
+    }
     return true;
   });
 
@@ -263,6 +342,138 @@ export function Viagens() {
       )}
 
       <div className="bg-white dark:bg-slate-900 p-4 sm:p-8 shadow-sm rounded-3xl border border-slate-200 dark:border-slate-700">
+        {/* Banner de Métricas e Filtro Rápido */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+          {/* Card Todos */}
+          <button
+            onClick={() => setTipoCteFilter("Todos")}
+            type="button"
+            className={cn(
+              "p-5 rounded-2xl border text-left transition-all relative overflow-hidden flex flex-col justify-between h-28 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer",
+              tipoCteFilter === "Todos"
+                ? "bg-slate-900 border-slate-900 dark:bg-indigo-600 dark:border-indigo-500 shadow-md text-white font-extrabold"
+                : "bg-slate-50 hover:bg-slate-100/80 dark:bg-slate-800/60 dark:hover:bg-slate-800 dark:border-slate-700 text-slate-800 dark:text-slate-100 border-slate-200"
+            )}
+          >
+            <div className="flex justify-between items-start w-full">
+              <span className={cn(
+                "text-xs font-black uppercase tracking-wider",
+                tipoCteFilter === "Todos" ? "text-indigo-100" : "text-slate-550 dark:text-slate-405 text-slate-500 dark:text-slate-400"
+              )}>Todos os Fretes</span>
+              {tipoCteFilter === "Todos" && (
+                <span className="text-[10px] font-extrabold tracking-wider uppercase px-2 py-0.5 rounded-md bg-white/20 text-white">Ativo</span>
+              )}
+            </div>
+            <div>
+              <div className={cn(
+                "text-2xl font-black tracking-tight leading-none",
+                tipoCteFilter === "Todos" ? "text-white" : "text-slate-900 dark:text-white"
+              )}>
+                {new Intl.NumberFormat("pt-BR", {
+                  style: "currency",
+                  currency: "BRL",
+                }).format(totalGeral)}
+              </div>
+              <div className={cn(
+                "text-xs mt-1.5 font-bold",
+                tipoCteFilter === "Todos" ? "text-indigo-150/90 text-white/90" : "text-slate-500 dark:text-slate-400"
+              )}>
+                {countGeral} registro(s) no total
+              </div>
+            </div>
+          </button>
+
+          {/* Card Origens */}
+          <button
+            onClick={() => setTipoCteFilter(tipoCteFilter === "Origens" ? "Todos" : "Origens")}
+            type="button"
+            className={cn(
+              "p-5 rounded-2xl border text-left transition-all relative overflow-hidden flex flex-col justify-between h-28 focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer",
+              tipoCteFilter === "Origens"
+                ? "bg-sky-600 border-sky-600 dark:bg-sky-600 dark:border-sky-500 shadow-md text-white font-extrabold"
+                : "bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 dark:hover:bg-sky-950/60 text-slate-800 dark:text-slate-100 border-sky-200 dark:border-sky-900/50"
+            )}
+          >
+            <div className="flex justify-between items-start w-full">
+              <div className="flex items-center gap-2">
+                <span className={cn(
+                  "w-2 h-2 rounded-full",
+                  tipoCteFilter === "Origens" ? "bg-white animate-pulse" : "bg-sky-500"
+                )}></span>
+                <span className={cn(
+                  "text-xs font-black uppercase tracking-wider",
+                  tipoCteFilter === "Origens" ? "text-sky-100" : "text-sky-700 dark:text-sky-305 text-sky-700 dark:text-sky-300"
+                )}>Origens com compl.</span>
+              </div>
+              {tipoCteFilter === "Origens" && (
+                <span className="text-[10px] font-extrabold tracking-wider uppercase px-2 py-0.5 rounded-md bg-white/20 text-white">Filtrando</span>
+              )}
+            </div>
+            <div>
+              <div className={cn(
+                "text-2xl font-black tracking-tight leading-none",
+                tipoCteFilter === "Origens" ? "text-white" : "text-sky-600 dark:text-sky-300"
+              )}>
+                {new Intl.NumberFormat("pt-BR", {
+                  style: "currency",
+                  currency: "BRL",
+                }).format(totalOrigens)}
+              </div>
+              <div className={cn(
+                "text-xs mt-1.5 font-bold",
+                tipoCteFilter === "Origens" ? "text-sky-100" : "text-sky-600 dark:text-sky-400"
+              )}>
+                {countOrigens} CT-e(s) de origem
+              </div>
+            </div>
+          </button>
+
+          {/* Card Complementos */}
+          <button
+            onClick={() => setTipoCteFilter(tipoCteFilter === "Complementos" ? "Todos" : "Complementos")}
+            type="button"
+            className={cn(
+              "p-5 rounded-2xl border text-left transition-all relative overflow-hidden flex flex-col justify-between h-28 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer",
+              tipoCteFilter === "Complementos"
+                ? "bg-emerald-600 border-emerald-600 dark:bg-emerald-600 dark:border-emerald-500 shadow-md text-white font-extrabold"
+                : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/60 text-slate-800 dark:text-slate-100 border-emerald-200 dark:border-emerald-900/50"
+            )}
+          >
+            <div className="flex justify-between items-start w-full">
+              <div className="flex items-center gap-2">
+                <span className={cn(
+                  "w-2 h-2 rounded-full",
+                  tipoCteFilter === "Complementos" ? "bg-white animate-pulse" : "bg-emerald-500"
+                )}></span>
+                <span className={cn(
+                  "text-xs font-black uppercase tracking-wider",
+                  tipoCteFilter === "Complementos" ? "text-emerald-100" : "text-emerald-700 dark:text-emerald-300"
+                )}>Complementares</span>
+              </div>
+              {tipoCteFilter === "Complementos" && (
+                <span className="text-[10px] font-extrabold tracking-wider uppercase px-2 py-0.5 rounded-md bg-white/20 text-white">Filtrando</span>
+              )}
+            </div>
+            <div>
+              <div className={cn(
+                "text-2xl font-black tracking-tight leading-none",
+                tipoCteFilter === "Complementos" ? "text-white" : "text-emerald-600 dark:text-emerald-300"
+              )}>
+                {new Intl.NumberFormat("pt-BR", {
+                  style: "currency",
+                  currency: "BRL",
+                }).format(totalComplementos)}
+              </div>
+              <div className={cn(
+                "text-xs mt-1.5 font-bold",
+                tipoCteFilter === "Complementos" ? "text-emerald-100" : "text-emerald-600 dark:text-emerald-400"
+              )}>
+                {countComplementos} complemento(s) vinculados
+              </div>
+            </div>
+          </button>
+        </div>
+
         <div className="flex flex-col lg:flex-row justify-between gap-4 mb-8">
           <div className="relative flex-1 lg:max-w-md">
             <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4">
@@ -315,7 +526,7 @@ export function Viagens() {
         </div>
 
         {showFilters && (
-          <div className="mb-8 p-6 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 animate-in slide-in-from-top-2 duration-200">
+          <div className="mb-8 p-6 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4 animate-in slide-in-from-top-2 duration-200">
             <div>
               <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">Status</label>
               <select
@@ -356,6 +567,18 @@ export function Viagens() {
               </select>
             </div>
             <div>
+              <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">Tipo de CT-e</label>
+              <select
+                value={tipoCteFilter}
+                onChange={(e) => setTipoCteFilter(e.target.value as any)}
+                className="w-full rounded-xl border-slate-200 dark:border-slate-700 text-sm font-medium h-10 px-3 bg-white dark:bg-slate-900"
+              >
+                <option value="Todos">Todos os CT-es</option>
+                <option value="Origens">Origens (com compl.)</option>
+                <option value="Complementos">Complementares</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">Data Inicial</label>
               <input
                 type="date"
@@ -373,8 +596,8 @@ export function Viagens() {
                 className="w-full rounded-xl border-slate-200 dark:border-slate-700 text-sm font-medium h-10 px-3 bg-white dark:bg-slate-900"
               />
             </div>
-            {(motoristaFilter || clienteFilter || startDate || endDate || statusFilter !== "Todos") && (
-              <div className="lg:col-span-5 flex justify-end">
+            {(motoristaFilter || clienteFilter || startDate || endDate || statusFilter !== "Todos" || tipoCteFilter !== "Todos") && (
+              <div className="lg:col-span-6 flex justify-end mt-2">
                 <button
                   onClick={() => {
                     setMotoristaFilter("");
@@ -382,6 +605,7 @@ export function Viagens() {
                     setStartDate("");
                     setEndDate("");
                     setStatusFilter("Todos");
+                    setTipoCteFilter("Todos");
                   }}
                   className="text-xs font-bold text-rose-600 flex items-center hover:text-rose-700"
                 >
@@ -458,6 +682,29 @@ export function Viagens() {
                       <div className="text-slate-500 dark:text-slate-400 font-medium text-xs">
                         CT-e: {viagem.cte || "-"} | NF: {viagem.nota_fiscal}
                       </div>
+                      {viagem.parent_cte_id && (() => {
+                        const original = viagens.find(v => v.id === viagem.parent_cte_id);
+                        return (
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-sky-650 bg-sky-50 dark:bg-sky-950/30 dark:text-sky-400 px-1.5 py-0.5 rounded-lg border border-sky-100 dark:border-sky-900/50">
+                            <span>🔗 Origem: CT-e {original ? original.cte : "original"}</span>
+                          </div>
+                        );
+                      })()}
+                      {(() => {
+                        const comps = viagens.filter(v => v.parent_cte_id === viagem.id);
+                        if (comps.length > 0) {
+                          return (
+                            <div className="mt-1 flex flex-col gap-1">
+                              {comps.map(comp => (
+                                <div key={comp.id} className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 dark:text-emerald-400 px-1.5 py-0.5 rounded-lg border border-emerald-100 dark:border-emerald-900/50 w-fit">
+                                  <span>✨ Complemento: CT-e {comp.cte}</span>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
                     </td>
                     <td className="whitespace-nowrap px-3 py-5 text-sm font-bold text-slate-900 dark:text-slate-100">
                       {viagem.motorista_nome}
@@ -471,11 +718,15 @@ export function Viagens() {
                       </div>
                       {viagem.observacoes && (
                         <div
-                          className="mt-1 flex items-start text-xs text-orange-600 bg-orange-50 px-2 py-1 rounded-md border border-orange-100 max-w-xs whitespace-normal line-clamp-2"
+                          className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-400 bg-amber-500/5 dark:bg-amber-950/20 px-2 py-1 rounded-lg border border-amber-500/10 dark:border-amber-900/30 max-w-xs whitespace-normal"
                           title={viagem.observacoes}
                         >
-                          <span className="font-bold mr-1">Obs:</span>{" "}
-                          {viagem.observacoes}
+                          <span className="bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-mono text-[9px] font-bold tracking-wider px-1.5 py-0.5 rounded leading-none shrink-0 mt-[1px]">
+                            OBS
+                          </span>
+                          <span className="line-clamp-2 leading-relaxed">
+                            {viagem.observacoes}
+                          </span>
                         </div>
                       )}
                     </td>
@@ -563,6 +814,29 @@ export function Viagens() {
                         CT-e: {viagem.cte || "-"}
                         {viagem.nota_fiscal && <span className="text-slate-400 font-medium ml-1">| NF: {viagem.nota_fiscal}</span>}
                       </div>
+                      {viagem.parent_cte_id && (() => {
+                        const original = viagens.find(v => v.id === viagem.parent_cte_id);
+                        return (
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-sky-650 bg-sky-50 dark:bg-sky-950/30 dark:text-sky-400 px-1.5 py-0.5 rounded-lg border border-sky-100 dark:border-sky-900/50 w-fit">
+                            <span>🔗 Origem: CT-e {original ? original.cte : "original"}</span>
+                          </div>
+                        );
+                      })()}
+                      {(() => {
+                        const comps = viagens.filter(v => v.parent_cte_id === viagem.id);
+                        if (comps.length > 0) {
+                          return (
+                            <div className="mt-1 flex flex-col gap-1">
+                              {comps.map(comp => (
+                                <div key={comp.id} className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 dark:text-emerald-400 px-1.5 py-0.5 rounded-lg border border-emerald-100 dark:border-emerald-900/50 w-fit">
+                                  <span>✨ Complemento: CT-e {comp.cte}</span>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
                     </div>
                     <span className="inline-flex items-center rounded-lg bg-orange-150 bg-orange-100 dark:bg-orange-950 px-2.5 py-1 text-[10px] font-black text-orange-700 dark:text-orange-400 uppercase tracking-wide">
                       {viagem.status}
@@ -582,8 +856,13 @@ export function Viagens() {
                   </div>
 
                   {viagem.observacoes && (
-                    <div className="text-[11px] text-orange-600 bg-orange-50 dark:bg-orange-950/20 px-3 py-1.5 rounded-xl border border-orange-100 dark:border-orange-900/50 max-w-full">
-                      <span className="font-bold mr-1">Obs:</span> {viagem.observacoes}
+                    <div className="text-[11px] text-amber-800 dark:text-amber-400 bg-amber-500/5 dark:bg-amber-950/20 px-2.5 py-1.5 rounded-xl border border-amber-500/10 dark:border-amber-900/30 max-w-full flex items-start gap-1.5">
+                      <span className="bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-mono text-[9px] font-bold tracking-wider px-1.5 py-0.5 rounded leading-none shrink-0 mt-[1px]">
+                        OBS
+                      </span>
+                      <span className="leading-relaxed">
+                        {viagem.observacoes}
+                      </span>
                     </div>
                   )}
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Check, ChevronRight, History, X } from "lucide-react";
 import { NumericFormat } from "react-number-format";
+import { CteConflictModal } from "../components/CteConflictModal";
 import {
   formatCurrency,
   formatHistoryKey,
@@ -32,6 +33,7 @@ export function NovaViagem() {
     data_nf: new Date().toISOString().split("T")[0],
     nota_fiscal: "",
     cte: "",
+    chave_cte: "",
     data_emissao_cte: "",
     filial: "WORK-ES",
     motorista_id: "",
@@ -52,6 +54,8 @@ export function NovaViagem() {
     observacoes: "",
   });
   const [motivoAlteracao, setMotivoAlteracao] = useState("");
+  const [conflict, setConflict] = useState<any>(null);
+  const [showConflictModal, setShowConflictModal] = useState(false);
   const [originalData, setOriginalData] = useState<any>(null);
 
   const [showHistorico, setShowHistorico] = useState(false);
@@ -85,6 +89,7 @@ export function NovaViagem() {
             data_nf: data.data_nf || "",
             nota_fiscal: data.nota_fiscal || "",
             cte: data.cte || "",
+            chave_cte: data.chave_cte || "",
             data_emissao_cte: data.data_emissao_cte || "",
             filial: data.filial || "WORK-ES",
             motorista_id: data.motorista_id || "",
@@ -145,65 +150,117 @@ export function NovaViagem() {
   };
 
   const handleCalcular = () => {
+    const isComplement = (formData.parent_cte_id != null && formData.parent_cte_id !== "");
     const quant = parseFloat(formData.quantidade) || 0;
-    const frete = parseFloat(formData.frete) || 0;
+    const freteInput = parseFloat(formData.frete) || 0;
 
-    // Tarifa M3 = Frete / Quantidade
-    const tarifa_m3 = quant > 0 ? frete / quant : 0;
+    if (isComplement) {
+      setFormData((prev) => ({
+        ...prev,
+        tarifa_m3: "0.00",
+        icms: "0.00",
+        percentual_icms: "0",
+        total: freteInput.toFixed(2),
+      }));
+    } else {
+      const frete = freteInput;
+      // Tarifa M3 = Frete / Quantidade
+      const tarifa_m3 = quant > 0 ? frete / quant : 0;
 
-    // Aliquota informada no formulário (ex: 12 significa 12%)
-    const porcentagem = parseFloat(formData.percentual_icms) || 0;
-    // Converte para decimal
-    const aliquota = porcentagem / 100;
+      // Aliquota informada no formulário (ex: 12 significa 12%)
+      const porcentagem = parseFloat(formData.percentual_icms) || 0;
+      // Converte para decimal
+      const aliquota = porcentagem / 100;
 
-    // Total com ICMS
-    // Formula: TOTAL = FRETE / (1 - aliq_icms)
-    // Se a aliquota for 100%, evitamos divisão por ZERO
-    const denominator = 1 - aliquota <= 0 ? 1 : 1 - aliquota;
-    const total = frete / denominator;
+      // Total com ICMS
+      // Formula: TOTAL = FRETE / (1 - aliq_icms)
+      // Se a aliquota for 100%, evitamos divisão por ZERO
+      const denominator = 1 - aliquota <= 0 ? 1 : 1 - aliquota;
+      const total = frete / denominator;
 
-    // ICMS = Total * aliq_icms (ou Total - Frete)
-    const icms = total * aliquota;
+      // ICMS = Total * aliq_icms (ou Total - Frete)
+      const icms = total * aliquota;
 
-    setFormData((prev) => ({
-      ...prev,
-      tarifa_m3: tarifa_m3.toFixed(4).replace(/\.?0+$/, "") || "0.00", // Keep some precision but strip trailing zero or fallback
-      icms: icms.toFixed(2),
-      total: total.toFixed(2),
-    }));
+      setFormData((prev) => ({
+        ...prev,
+        tarifa_m3: tarifa_m3.toFixed(4).replace(/\.?0+$/, "") || "0.00",
+        icms: icms.toFixed(2),
+        total: total.toFixed(2),
+      }));
+    }
   };
 
-  const executeSubmit = async () => {
+  const executeSubmit = async (conflictDetails?: { option: 1 | 2 | 3 | 4, parent_cte_id?: number }) => {
     try {
       const url = isEditing ? `/api/viagens/${id}` : "/api/viagens";
       const method = isEditing ? "PUT" : "POST";
 
+      const isComplement = (conflictDetails?.option === 2) || (formData.parent_cte_id != null && formData.parent_cte_id !== "");
+      
       const quant = parseFloat(formData.quantidade) || 0;
-      const frete = parseFloat(formData.frete) || 0;
-      const porcentagem = parseFloat(formData.percentual_icms) || 0;
-      const aliquota = porcentagem / 100;
+      const rawValue = parseFloat(formData.frete) || 0;
 
-      const denominator = 1 - aliquota <= 0 ? 1 : 1 - aliquota;
-      const total = frete / denominator;
-      const icms = total * aliquota;
-      const tarifa_m3 = quant > 0 ? frete / quant : 0;
+      let frete = 0;
+      let icms = 0;
+      let total = 0;
+      let aliquota = 0;
+      let tarifa_m3 = 0;
+
+      if (isComplement) {
+        // Leave ONLY the Total value. No ICMS Estimado, No Frete values.
+        total = rawValue;
+        frete = 0;
+        icms = 0;
+        aliquota = 0;
+        tarifa_m3 = 0;
+      } else {
+        frete = rawValue;
+        const porcentagem = parseFloat(formData.percentual_icms) || 0;
+        aliquota = porcentagem / 100;
+
+        const denominator = 1 - aliquota <= 0 ? 1 : 1 - aliquota;
+        total = frete / denominator;
+        icms = total * aliquota;
+        tarifa_m3 = quant > 0 ? frete / quant : 0;
+      }
+
+      const payload: any = {
+        ...formData,
+        cte: parseInt(formData.cte) || null,
+        motorista_id: parseInt(formData.motorista_id) || null,
+        cliente_id: parseInt(formData.cliente_id) || null,
+        quantidade: quant,
+        tarifa_m3: tarifa_m3,
+        frete: frete,
+        icms: icms,
+        total: total,
+        percentual_icms: aliquota,
+        motivo_alteracao: motivoAlteracao,
+      };
+
+      if (isComplement) {
+        payload.is_complemento = true;
+        payload.parent_cte_id = conflictDetails?.parent_cte_id || formData.parent_cte_id;
+        
+        if (conflictDetails && conflictDetails.option === 2 && conflict && conflict.existing_complement) {
+          payload.substitute_id = conflict.existing_complement.id;
+        }
+      } else if (conflictDetails) {
+        if (conflictDetails.option === 2) {
+          payload.is_complemento = true;
+          payload.parent_cte_id = conflictDetails.parent_cte_id;
+          if (conflict && conflict.existing_complement) {
+            payload.substitute_id = conflict.existing_complement.id;
+          }
+        } else if (conflictDetails.option === 3) {
+          payload.substitute_id = conflictDetails.parent_cte_id;
+        }
+      }
 
       const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...formData,
-          cte: parseInt(formData.cte) || null,
-          motorista_id: parseInt(formData.motorista_id) || null,
-          cliente_id: parseInt(formData.cliente_id) || null,
-          quantidade: quant,
-          tarifa_m3: tarifa_m3,
-          frete: frete,
-          icms: icms,
-          total: total,
-          percentual_icms: aliquota,
-          motivo_alteracao: motivoAlteracao,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         navigate("/viagens");
@@ -217,12 +274,64 @@ export function NovaViagem() {
     }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (hasChanges && (!motivoAlteracao || motivoAlteracao.trim() === "")) {
       setShowMotivoModal(true);
       return;
     }
+
+    if (!isEditing && (formData.nota_fiscal || formData.cte || formData.chave_cte)) {
+      try {
+        const cteInt = parseInt(formData.cte) || 0;
+        const checkRes = await fetch("/api/viagens/verificar-nfs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: [{
+              cte: cteInt,
+              nota_fiscal: formData.nota_fiscal,
+              chave_cte: formData.chave_cte,
+              referenced_chave_cte: ""
+            }]
+          }),
+        });
+        if (checkRes.ok) {
+          const { conflitos } = await checkRes.json();
+          if (conflitos && conflitos.length > 0) {
+            setConflict(conflitos[0]);
+            setShowConflictModal(true);
+            return;
+          }
+        }
+      } catch (err) {
+        console.error("Erro ao verificar duplicidade de Nota Fiscal", err);
+      }
+    }
+
     executeSubmit();
+  };
+
+  const handleResolveConflict = (option: 1 | 2 | 3 | 4) => {
+    setShowConflictModal(false);
+    if (!conflict) return;
+
+    const firstPreviousCteId = conflict.previousCtes?.[0]?.id || null;
+
+    if (option === 1) {
+      alert(`⚠️ Arquivo descartado: O CT-e de número ${conflict.novo_cte} (NF ${conflict.nota_fiscal}) foi descartado e não será cadastrado.`);
+    } else if (option === 2) {
+      if (conflict.existing_complement) {
+        alert(`♻️ Substituição de Complementar: O CT-e complementar anterior nº ${conflict.existing_complement.cte} será substituído pelo novo de número ${conflict.novo_cte || formData.cte}.`);
+      } else {
+        alert(`✅ CT-e Complementar: O lançamento foi marcado como complemento do original.`);
+      }
+      executeSubmit({ option: 2, parent_cte_id: firstPreviousCteId });
+    } else if (option === 3) {
+      alert(`🔄 CT-e Substituto: Substituição do registro anterior agendada.`);
+      executeSubmit({ option: 3, parent_cte_id: firstPreviousCteId });
+    } else if (option === 4) {
+      alert("❌ Operação cancelada pelo usuário.");
+    }
   };
 
   const renderStep = () => {
@@ -325,6 +434,26 @@ export function NovaViagem() {
                     value={formData.data_emissao_cte}
                     onChange={handleChange}
                     className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="chave_cte"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Chave de Acesso do CT-e (chCTe - 44 dígitos)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    name="chave_cte"
+                    id="chave_cte"
+                    maxLength={44}
+                    value={formData.chave_cte}
+                    onChange={handleChange}
+                    placeholder="Ex: 31260502724209000123570010000257151060219569"
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 font-mono text-xs tracking-wider"
                   />
                 </div>
               </div>
@@ -554,7 +683,7 @@ export function NovaViagem() {
                   htmlFor="frete"
                   className="block text-sm font-medium text-slate-700 dark:text-slate-300"
                 >
-                  Frete Bruto (R$)
+                  {formData.parent_cte_id ? "Valor Total do Complemento (R$)" : "Frete Bruto (R$)"}
                 </label>
                 <div className="mt-1 relative rounded-xl shadow-sm">
                   <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
@@ -982,6 +1111,13 @@ export function NovaViagem() {
           </div>
         </div>
       )}
+      <CteConflictModal
+        isOpen={showConflictModal}
+        conflict={conflict}
+        currentCount={1}
+        totalCount={1}
+        onSelectOption={handleResolveConflict}
+      />
     </div>
   );
 }

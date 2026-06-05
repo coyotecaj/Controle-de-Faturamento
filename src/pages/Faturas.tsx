@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Search,
   Filter,
@@ -26,6 +26,7 @@ import {
   formatHistoryValue,
   cn,
 } from "../lib/utils";
+import { useAuth } from "../components/AuthContext";
 
 interface ViagemFatura {
   id: number;
@@ -49,6 +50,7 @@ interface ViagemFatura {
   cliente_id?: number | string;
   data_emissao_cte?: string;
   data_recebimento?: string;
+  data_pagamento?: string;
   pagamento_quinzenal?: number;
 }
 
@@ -84,7 +86,33 @@ const isVencendoLogo = (dataStr: string) => {
   return compDate >= todayStr && compDate <= fiveDaysStr;
 };
 
+const formatBRL = (val: number) => {
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(val);
+};
+
+const getValueFontSizeClass = (valueStr: string) => {
+  const len = valueStr.length;
+  if (len > 14) {
+    return "text-xs min-[380px]:text-sm sm:text-lg md:text-xl xl:text-[10px] min-[1350px]:text-xs min-[1480px]:text-sm min-[1650px]:text-base min-[1750px]:text-lg 2xl:text-xl font-black";
+  }
+  if (len > 10) {
+    return "text-sm min-[380px]:text-base sm:text-xl md:text-2xl xl:text-[11px] min-[1350px]:text-xs min-[1480px]:text-sm min-[1650px]:text-lg min-[1750px]:text-xl 2xl:text-2xl font-black";
+  }
+  return "text-base min-[380px]:text-lg sm:text-2xl md:text-3xl xl:text-xs min-[1350px]:text-sm min-[1480px]:text-base min-[1650px]:text-xl min-[1750px]:text-2xl 2xl:text-3xl font-black";
+};
+
 export function Faturas() {
+  const { user } = useAuth();
+  
+  // Reopen states
+  const [showReopenModal, setShowReopenModal] = useState(false);
+  const [reopenPassword, setReopenPassword] = useState("");
+  const [reopenError, setReopenError] = useState("");
+  const [reopenLoading, setReopenLoading] = useState(false);
+
   const [faturas, setFaturas] = useState<ViagemFatura[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("Todos");
@@ -98,6 +126,7 @@ export function Faturas() {
   const [endDate, setEndDate] = useState("");
   const [dateType, setDateType] = useState<"vencimento" | "emissao">("vencimento");
   const [showFilters, setShowFilters] = useState(false);
+  const dateInputRef = useRef<HTMLInputElement>(null);
 
   // Anticipation states (Módulo de Antecipação Bancária)
   const [isConfiguringAnticipation, setIsConfiguringAnticipation] = useState(false);
@@ -109,55 +138,79 @@ export function Faturas() {
   const [isConfiguringDataRecebimento, setIsConfiguringDataRecebimento] = useState(false);
   const [newDataRecebimento, setNewDataRecebimento] = useState("");
 
-  // Deletion and Selection states
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [deleteReason, setDeleteReason] = useState("");
-  const [deletingIds, setDeletingIds] = useState<number[]>([]);
-  const [isExcluting, setIsExcluting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
+  // Data de pagamento editing
+  const [isConfiguringDataPagamento, setIsConfiguringDataPagamento] = useState(false);
+  const [newDataPagamento, setNewDataPagamento] = useState("");
 
-  const handleConfirmExcluir = async () => {
-    if (!deleteReason.trim()) {
-      setErrorMessage("Por favor, informe o motivo da exclusão.");
+  // Payment confirmation modal states
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [payingFaturaId, setPayingFaturaId] = useState<number | null>(null);
+  const [paymentDateOption, setPaymentDateOption] = useState<"today" | "custom">("today");
+  const [customPaymentDate, setCustomPaymentDate] = useState("");
+
+  // Retention states
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [showRetidoModal, setShowRetidoModal] = useState(false);
+  const [retidoReason, setRetidoReason] = useState("");
+  const [retidoId, setRetidoId] = useState<number | null>(null);
+  const [isSavingRetido, setIsSavingRetido] = useState(false);
+  const [retidoErrorMessage, setRetidoErrorMessage] = useState("");
+
+  const handleConfirmRetido = async () => {
+    if (!retidoReason.trim()) {
+      setRetidoErrorMessage("Por favor, informe a infração do motorista / motivo da retenção.");
       return;
     }
     
-    setIsExcluting(true);
-    setErrorMessage("");
+    setIsSavingRetido(true);
+    setRetidoErrorMessage("");
+
     try {
-      for (const id of deletingIds) {
-        const response = await fetch(`/api/viagens/${id}/excluir`, {
-          method: "POST",
+      const idsToMark = retidoId ? [retidoId] : selectedIds;
+      if (idsToMark.length === 0) {
+        setRetidoErrorMessage("Nenhuma fatura selecionada.");
+        setIsSavingRetido(false);
+        return;
+      }
+
+      for (const id of idsToMark) {
+        const response = await fetch(`/api/viagens/${id}/retido`, {
+          method: "PUT",
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ motivo: deleteReason }),
+          body: JSON.stringify({ motivo: retidoReason }),
         });
         if (!response.ok) {
           const data = await response.json();
-          throw new Error(data.error || "Erro ao excluir fatura.");
+          throw new Error(data.error || "Erro ao marcar fatura como retida.");
         }
       }
 
       // Success
-      setShowDeleteModal(false);
-      setDeleteReason("");
-      setDeletingIds([]);
-      // Clear deleted IDs from selectedIds
-      setSelectedIds((prev) => prev.filter((id) => !deletingIds.includes(id)));
+      fetchFaturas();
       
-      // Close details if the selected one was deleted
-      if (selectedFatura && deletingIds.includes(selectedFatura.id)) {
-        setSelectedFatura(null);
+      // If we are currently viewing one of the marked ones, refresh its details in state
+      if (selectedFatura && idsToMark.includes(selectedFatura.id)) {
+        setSelectedFatura((prev) =>
+          prev ? { ...prev, status: "RETIDO" } : null
+        );
+        // Refresh history
+        fetch(`/api/viagens/${selectedFatura.id}/historico`)
+          .then((resSub) => resSub.json())
+          .then((hData) => setHistorico(hData))
+          .catch(console.error);
       }
 
-      fetchFaturas();
+      setShowRetidoModal(false);
+      setRetidoReason("");
+      setRetidoId(null);
+      setSelectedIds([]); // Clear selection checklist
     } catch (e: any) {
       console.error(e);
-      setErrorMessage("Erro ao excluir faturas: " + e.message);
+      setRetidoErrorMessage("Erro ao salvar retenção: " + e.message);
     } finally {
-      setIsExcluting(false);
+      setIsSavingRetido(false);
     }
   };
 
@@ -186,18 +239,111 @@ export function Faturas() {
   };
 
   const handleMarcarPago = (id: number) => {
-    fetch(`/api/viagens/${id}/pago`, { method: "PUT" })
+    setPayingFaturaId(id);
+    setPaymentDateOption("today");
+    setCustomPaymentDate(new Date().toISOString().split("T")[0]);
+    setShowPaymentModal(true);
+  };
+
+  const executeMarcarPago = (id: number, dataPagamento: string) => {
+    fetch(`/api/viagens/${id}/pago`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ data_pagamento: dataPagamento }),
+    })
       .then((res) => {
         if (res.ok) {
           fetchFaturas();
           if (selectedFatura && selectedFatura.id === id) {
             setSelectedFatura((prev) =>
-              prev ? { ...prev, status: "PAGO" } : null,
+              prev ? { ...prev, status: "PAGO", data_pagamento: dataPagamento } : null,
             );
           }
+          setShowPaymentModal(false);
+          setPayingFaturaId(null);
         }
       })
       .catch(console.error);
+  };
+
+  const executeReabrirFatura = (id: number) => {
+    if (!reopenPassword.trim()) {
+      setReopenError("Por favor, digite sua senha.");
+      return;
+    }
+    setReopenLoading(true);
+    setReopenError("");
+
+    fetch(`/api/viagens/${id}/reabrir`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        username: user?.username || "admin",
+        password: reopenPassword,
+      }),
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (res.ok && data.success) {
+          fetchFaturas();
+          setSelectedFatura((prev) =>
+            prev ? { ...prev, status: "PENDENTE", data_pagamento: undefined } : null,
+          );
+          setReopenPassword("");
+          setShowReopenModal(false);
+          // Refresh history log too!
+          fetch(`/api/viagens/${id}/historico`)
+            .then((resSub) => resSub.json())
+            .then((hData) => setHistorico(hData))
+            .catch(console.error);
+        } else {
+          setReopenError(data.error || "Erro ao reabrir a fatura. Verifique a senha.");
+        }
+      })
+      .catch((err) => {
+        console.error(err);
+        setReopenError("Erro de conexão com o servidor.");
+      })
+      .finally(() => {
+        setReopenLoading(false);
+      });
+  };
+
+  const handleSaveDataPagamento = (id: number) => {
+    fetch(`/api/viagens/${id}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        ...selectedFatura,
+        data_pagamento: newDataPagamento,
+        motivo_alteracao: "Alteração manual da data de pagamento"
+      })
+    })
+    .then((res) => {
+      if (res.ok) {
+        fetchFaturas();
+        setSelectedFatura((prev) => {
+          if (!prev) return null;
+          return {
+            ...prev,
+            data_pagamento: newDataPagamento
+          };
+        });
+        setIsConfiguringDataPagamento(false);
+        // Refresh history log too!
+        fetch(`/api/viagens/${id}/historico`)
+          .then((res) => res.json())
+          .then((data) => setHistorico(data))
+          .catch(console.error);
+      }
+    })
+    .catch(console.error);
   };
 
   const openDetalhes = (fatura: ViagemFatura) => {
@@ -312,99 +458,123 @@ export function Faturas() {
 
   const getBruto = (f: ViagemFatura) => f.frete !== undefined && f.frete !== null && f.frete > 0 ? f.frete : (f.total || 0);
 
-  const totalValor = dateFilteredFaturas.reduce((acc, f) => acc + (f.total || 0), 0);
-  const totalValorBruto = dateFilteredFaturas.reduce((acc, f) => acc + getBruto(f), 0);
+  const totalValor = dateFilteredFaturas
+    .filter((f) => f.status !== "RETIDO")
+    .reduce((acc, f) => acc + (f.total || 0), 0);
+  const totalValorBruto = dateFilteredFaturas
+    .filter((f) => f.status !== "RETIDO")
+    .reduce((acc, f) => acc + getBruto(f), 0);
   
-  const totalPago = dateFilteredFaturas
+   const totalPago = dateFilteredFaturas
     .filter((f) => f.status === "PAGO")
     .reduce((acc, f) => acc + (f.total || 0), 0);
   const totalPagoBruto = dateFilteredFaturas
     .filter((f) => f.status === "PAGO")
     .reduce((acc, f) => acc + getBruto(f), 0);
-    
+
+  const totalRetido = dateFilteredFaturas
+    .filter((f) => f.status === "RETIDO")
+    .reduce((acc, f) => acc + (f.total || 0), 0);
+  const totalRetidoBruto = dateFilteredFaturas
+    .filter((f) => f.status === "RETIDO")
+    .reduce((acc, f) => acc + getBruto(f), 0);
+     
   const totalVencido = dateFilteredFaturas
-    .filter((f) => f && f.status !== "PAGO" && isVencido(f.vencimento))
+    .filter((f) => f && f.status !== "PAGO" && f.status !== "RETIDO" && isVencido(f.vencimento))
     .reduce((acc, f) => acc + (f.total || 0), 0);
   const totalVencidoBruto = dateFilteredFaturas
-    .filter((f) => f && f.status !== "PAGO" && isVencido(f.vencimento))
+    .filter((f) => f && f.status !== "PAGO" && f.status !== "RETIDO" && isVencido(f.vencimento))
     .reduce((acc, f) => acc + getBruto(f), 0);
-    
-  const totalPendente = totalValor - totalPago;
-  const totalPendenteBruto = totalValorBruto - totalPagoBruto;
-  
-  const totalAntecipado = dateFilteredFaturas
-    .filter((f) => f.antecipado === 1)
-    .reduce((acc, f) => {
-      const baseValue = getBruto(f);
-        
-      let diffDays = 0;
-      const vencStr = f.data_recebimento || f.vencimento;
-      const anteStr = f.data_antecipacao || (f.data_nf ? f.data_nf.split("T")[0] : new Date().toISOString().split("T")[0]);
-      
-      const parseToUTC = (dateStr: string) => {
-        if (!dateStr || dateStr.trim() === "") return NaN;
-        const d = new Date(dateStr + "T12:00:00");
-        return d.getTime();
-      };
-      
-      const vTime = parseToUTC(vencStr);
-      const aTime = parseToUTC(anteStr);
-      
-      if (!isNaN(vTime) && !isNaN(aTime)) {
-        if (aTime >= vTime) {
-          diffDays = 0;
-        } else {
-          const diffTime = Math.abs(vTime - aTime);
-          diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        }
-      }
-      
-      const days = diffDays > 0 ? diffDays : 0;
-      const activeTaxa = f.taxa_banco || 0;
-      
-      const discountValue = activeTaxa > 0 && days > 0
-        ? parseFloat((baseValue * (activeTaxa / 100 / 30) * days).toFixed(2))
-        : 0;
-      
-      const receivedValue = Math.max(0, baseValue - discountValue);
-      return acc + receivedValue;
-    }, 0);
-
-  const totalAntecipadoBruto = dateFilteredFaturas
-    .filter((f) => f.antecipado === 1)
+     
+  const totalPendente = dateFilteredFaturas
+    .filter((f) => f && f.status !== "PAGO" && f.status !== "RETIDO")
+    .reduce((acc, f) => acc + (f.total || 0), 0);
+  const totalPendenteBruto = dateFilteredFaturas
+    .filter((f) => f && f.status !== "PAGO" && f.status !== "RETIDO")
     .reduce((acc, f) => acc + getBruto(f), 0);
-
-  const getStatusInfo = (status: string) => {
-    if (status === "PAGO") {
-      return {
-        label: "Pago",
-        color: "bg-emerald-100 text-emerald-700",
-        icon: CheckCircle,
-      };
-    }
-    return {
-      label: "Pendente",
-      color: "bg-orange-100 text-orange-700 dark:text-orange-400",
-      icon: Clock,
-    };
-  };
-
-  const filteredFaturas = dateFilteredFaturas.filter((fatura) => {
-    let matchesStatus = true;
-    if (statusFilter !== "Todos") {
-      if (statusFilter === "Recebido") {
-        matchesStatus = fatura.status === "PAGO";
-      } else if (statusFilter === "Pendente") {
-        matchesStatus = fatura.status !== "PAGO" && !isVencido(fatura.vencimento);
-      } else if (statusFilter === "Vencido") {
-        matchesStatus = fatura.status !== "PAGO" && isVencido(fatura.vencimento);
-      } else if (statusFilter === "Antecipados") {
-        matchesStatus = fatura.antecipado === 1;
-      }
-    }
-
-    return matchesStatus;
-  });
+   
+   const totalAntecipado = dateFilteredFaturas
+     .filter((f) => f.antecipado === 1)
+     .reduce((acc, f) => {
+       const baseValue = getBruto(f);
+         
+       let diffDays = 0;
+       const vencStr = f.data_recebimento || f.vencimento;
+       const anteStr = f.data_antecipacao || (f.data_nf ? f.data_nf.split("T")[0] : new Date().toISOString().split("T")[0]);
+       
+       const parseToUTC = (dateStr: string) => {
+         if (!dateStr || dateStr.trim() === "") return NaN;
+         const d = new Date(dateStr + "T12:00:00");
+         return d.getTime();
+       };
+       
+       const vTime = parseToUTC(vencStr);
+       const aTime = parseToUTC(anteStr);
+       
+       if (!isNaN(vTime) && !isNaN(aTime)) {
+         if (aTime >= vTime) {
+           diffDays = 0;
+         } else {
+           const diffTime = Math.abs(vTime - aTime);
+           diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+         }
+       }
+       
+       const days = diffDays > 0 ? diffDays : 0;
+       const activeTaxa = f.taxa_banco || 0;
+       
+       const discountValue = activeTaxa > 0 && days > 0
+         ? parseFloat((baseValue * (activeTaxa / 100 / 30) * days).toFixed(2))
+         : 0;
+       
+       const receivedValue = Math.max(0, baseValue - discountValue);
+       return acc + receivedValue;
+     }, 0);
+ 
+   const totalAntecipadoBruto = dateFilteredFaturas
+     .filter((f) => f.antecipado === 1)
+     .reduce((acc, f) => acc + getBruto(f), 0);
+ 
+   const getStatusInfo = (status: string) => {
+     if (status === "PAGO") {
+       return {
+         label: "Pago",
+         color: "bg-emerald-100 text-emerald-700",
+         icon: CheckCircle,
+       };
+     }
+     if (status === "RETIDO") {
+       return {
+         label: "Retido",
+         color: "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400",
+         icon: AlertCircle,
+       };
+     }
+     return {
+       label: "Pendente",
+       color: "bg-orange-100 text-orange-700 dark:text-orange-400",
+       icon: Clock,
+     };
+   };
+ 
+   const filteredFaturas = dateFilteredFaturas.filter((fatura) => {
+     let matchesStatus = true;
+     if (statusFilter !== "Todos") {
+       if (statusFilter === "Recebido") {
+         matchesStatus = fatura.status === "PAGO";
+       } else if (statusFilter === "Pendente") {
+         matchesStatus = fatura.status !== "PAGO" && fatura.status !== "RETIDO" && !isVencido(fatura.vencimento);
+       } else if (statusFilter === "Vencido") {
+         matchesStatus = fatura.status !== "PAGO" && fatura.status !== "RETIDO" && isVencido(fatura.vencimento);
+       } else if (statusFilter === "Retido") {
+         matchesStatus = fatura.status === "RETIDO";
+       } else if (statusFilter === "Antecipados") {
+         matchesStatus = fatura.antecipado === 1;
+       }
+     }
+ 
+     return matchesStatus;
+   });
 
   return (
     <div className="space-y-6">
@@ -428,109 +598,112 @@ export function Faturas() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-hidden min-w-0">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
             <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center shrink-0">
               <FileText className="h-6 w-6 text-indigo-600" />
             </div>
           </div>
           <div className="mt-4 min-w-0">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate mb-1">
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 whitespace-normal break-words leading-tight" title="Total Faturado">
               Total Faturado
             </p>
-            <p className="text-xl sm:text-3xl xl:text-lg 2xl:text-2xl min-[1480px]:text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalValor)}>
-              {new Intl.NumberFormat("pt-BR", {
-                style: "currency",
-                currency: "BRL",
-              }).format(totalValor)}
+            <p className={`${getValueFontSizeClass(formatBRL(totalValor))} tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap mt-0.5`} title={formatBRL(totalValor)}>
+              {formatBRL(totalValor)}
             </p>
-            <p className="text-[11px] font-semibold text-slate-500 block mt-1 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalValorBruto)}>
-              Bruto (sem ICMS): {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalValorBruto)}
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-[11px] font-semibold text-slate-500 block mt-1 whitespace-normal break-words leading-tight" title={formatBRL(totalValorBruto)}>
+              Bruto (sem ICMS): {formatBRL(totalValorBruto)}
             </p>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-hidden min-w-0">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
             <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center shrink-0">
               <CheckCircle className="h-6 w-6 text-emerald-600" />
             </div>
           </div>
           <div className="mt-4 min-w-0">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate mb-1">
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 whitespace-normal break-words leading-tight" title="Total Recebido">
               Total Recebido
             </p>
-            <p className="text-xl sm:text-3xl xl:text-lg 2xl:text-2xl min-[1480px]:text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalPago)}>
-              {new Intl.NumberFormat("pt-BR", {
-                style: "currency",
-                currency: "BRL",
-              }).format(totalPago)}
+            <p className={`${getValueFontSizeClass(formatBRL(totalPago))} tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap mt-0.5`} title={formatBRL(totalPago)}>
+              {formatBRL(totalPago)}
             </p>
-            <p className="text-[11px] font-semibold text-slate-500 block mt-1 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalPagoBruto)}>
-              Bruto (sem ICMS): {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalPagoBruto)}
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-[11px] font-semibold text-slate-500 block mt-1 whitespace-normal break-words leading-tight" title={formatBRL(totalPagoBruto)}>
+              Bruto (sem ICMS): {formatBRL(totalPagoBruto)}
             </p>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-hidden min-w-0">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
             <div className="w-12 h-12 rounded-xl bg-orange-50 dark:bg-orange-500/10 flex items-center justify-center shrink-0">
               <AlertCircle className="h-6 w-6 text-orange-600" />
             </div>
           </div>
           <div className="mt-4 min-w-0">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate mb-1">
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 whitespace-normal break-words leading-tight" title="Total Pendente">
               Total Pendente
             </p>
-            <p className="text-xl sm:text-3xl xl:text-lg 2xl:text-2xl min-[1480px]:text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalPendente)}>
-              {new Intl.NumberFormat("pt-BR", {
-                style: "currency",
-                currency: "BRL",
-              }).format(totalPendente)}
+            <p className={`${getValueFontSizeClass(formatBRL(totalPendente))} tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap mt-0.5`} title={formatBRL(totalPendente)}>
+              {formatBRL(totalPendente)}
             </p>
-            <p className="text-[11px] font-semibold text-slate-500 block mt-1 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalPendenteBruto)}>
-              Bruto (sem ICMS): {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalPendenteBruto)}
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-[11px] font-semibold text-slate-500 block mt-1 whitespace-normal break-words leading-tight" title={formatBRL(totalPendenteBruto)}>
+              Bruto (sem ICMS): {formatBRL(totalPendenteBruto)}
             </p>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-hidden min-w-0">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
-            <div className="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-500/10 flex items-center justify-center shrink-0">
-              <AlertCircle className="h-6 w-6 text-red-600" />
+            <div className="w-12 h-12 rounded-xl bg-rose-50 dark:bg-rose-500/10 flex items-center justify-center shrink-0">
+              <AlertCircle className="h-6 w-6 text-red-500" />
             </div>
           </div>
           <div className="mt-4 min-w-0">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate mb-1">
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 whitespace-normal break-words leading-tight" title="Total Vencido">
               Total Vencido
             </p>
-            <p className="text-xl sm:text-3xl xl:text-lg 2xl:text-2xl min-[1480px]:text-3xl font-black tracking-tight text-red-600 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalVencido)}>
-              {new Intl.NumberFormat("pt-BR", {
-                style: "currency",
-                currency: "BRL",
-              }).format(totalVencido)}
+            <p className={`${getValueFontSizeClass(formatBRL(totalVencido))} tracking-tight text-red-600 dark:text-red-400 whitespace-nowrap mt-0.5`} title={formatBRL(totalVencido)}>
+              {formatBRL(totalVencido)}
             </p>
-            <p className="text-[11px] font-semibold text-slate-500 block mt-1 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalVencidoBruto)}>
-              Bruto (sem ICMS): {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalVencidoBruto)}
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-[11px] font-semibold text-slate-500 block mt-1 whitespace-normal break-words leading-tight" title={formatBRL(totalVencidoBruto)}>
+              Bruto (sem ICMS): {formatBRL(totalVencidoBruto)}
             </p>
           </div>
         </div>
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-hidden min-w-0">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
+          <div className="flex items-start justify-between mb-2">
+            <div className="w-12 h-12 rounded-xl bg-red-100/60 dark:bg-red-950/20 flex items-center justify-center shrink-0">
+              <AlertCircle className="h-6 w-6 text-red-600 dark:text-red-400" />
+            </div>
+          </div>
+          <div className="mt-4 min-w-0">
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 whitespace-normal break-words leading-tight" title="Total Retido">
+              Total Retido
+            </p>
+            <p className={`${getValueFontSizeClass(formatBRL(totalRetido))} tracking-tight text-red-700 dark:text-red-400 whitespace-nowrap mt-0.5`} title={formatBRL(totalRetido)}>
+              {formatBRL(totalRetido)}
+            </p>
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-[11px] font-semibold text-slate-500 block mt-1 whitespace-normal break-words leading-tight" title={formatBRL(totalRetidoBruto)}>
+              Bruto (sem ICMS): {formatBRL(totalRetidoBruto)}
+            </p>
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
             <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center shrink-0">
               <TrendingUp className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />
             </div>
           </div>
           <div className="mt-4 min-w-0">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate mb-1">
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-xs font-bold text-slate-400 uppercase tracking-widest mb-1 whitespace-normal break-words leading-tight" title="Valor Antecipado">
               VALOR ANTECIPADO
             </p>
-            <p className="text-xl sm:text-3xl xl:text-lg 2xl:text-2xl min-[1480px]:text-3xl font-black tracking-tight text-indigo-600 dark:text-indigo-400 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalAntecipado)}>
-              {new Intl.NumberFormat("pt-BR", {
-                style: "currency",
-                currency: "BRL",
-              }).format(totalAntecipado)}
+            <p className={`${getValueFontSizeClass(formatBRL(totalAntecipado))} tracking-tight text-indigo-600 dark:text-indigo-400 whitespace-nowrap mt-0.5`} title={formatBRL(totalAntecipado)}>
+              {formatBRL(totalAntecipado)}
             </p>
-            <p className="text-[11px] font-semibold text-slate-500 block mt-1 truncate" title={new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalAntecipadoBruto)}>
-              Bruto (sem ICMS): {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(totalAntecipadoBruto)}
+            <p className="text-[10px] xl:text-[9px] min-[1350px]:text-[10px] min-[1480px]:text-[11px] font-semibold text-slate-500 block mt-1 whitespace-normal break-words leading-tight" title={formatBRL(totalAntecipadoBruto)}>
+              Bruto (sem ICMS): {formatBRL(totalAntecipadoBruto)}
             </p>
           </div>
         </div>
@@ -573,6 +746,7 @@ export function Faturas() {
               <option value="Recebido">Recebido</option>
               <option value="Pendente">Pendente</option>
               <option value="Vencido">Vencido</option>
+              <option value="Retido">Retido</option>
               <option value="Antecipados">Antecipados</option>
             </select>
           </div>
@@ -640,15 +814,15 @@ export function Faturas() {
             </div>
             <button
               onClick={() => {
-                setDeletingIds(selectedIds);
-                setDeleteReason("");
-                setErrorMessage("");
-                setShowDeleteModal(true);
+                setRetidoId(null);
+                setRetidoReason("");
+                setRetidoErrorMessage("");
+                setShowRetidoModal(true);
               }}
-              className="inline-flex items-center justify-center rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-red-700/90 focus:outline-none transition-colors border-0"
+              className="inline-flex items-center justify-center rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-red-700/90 focus:outline-none transition-colors border-0 cursor-pointer"
             >
-              <Trash className="mr-2 h-4 w-4" />
-              Excluir selecionados
+              <AlertCircle className="mr-2 h-4 w-4" />
+              Marcar como Retido
             </button>
           </div>
         )}
@@ -769,9 +943,9 @@ export function Faturas() {
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-3 py-5 text-sm">
-                        <div className="flex items-center">
+                        <div className="flex flex-col gap-0.5">
                           <span
-                            className={`font-bold ${vencido ? "text-red-600" : "text-slate-900 dark:text-slate-100"}`}
+                            className={`font-bold ${vencido && fatura.status !== "PAGO" ? "text-red-600" : "text-slate-900 dark:text-slate-100"}`}
                           >
                             {(() => {
                               if (!fatura.vencimento) return "-";
@@ -784,15 +958,28 @@ export function Faturas() {
                               }
                             })()}
                           </span>
-                          {vencido && (
-                            <span className="ml-2 inline-flex items-center rounded-md bg-red-50 dark:bg-red-500/10 px-2 py-0.5 text-xs font-bold text-red-700 ring-1 ring-inset ring-red-600/10">
-                              Vencido
-                            </span>
+                          {fatura.status === "PAGO" && fatura.data_pagamento && (
+                            <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
+                              Pago em: {(() => {
+                                try {
+                                  const d = new Date(fatura.data_pagamento + "T12:00:00");
+                                  if (isNaN(d.getTime())) return "-";
+                                  return format(d, "dd/MM/yyyy");
+                                } catch (e) {
+                                  return "-";
+                                }
+                              })()}
+                            </div>
                           )}
-                          {vencendo && !vencido && (
-                            <span className="ml-2 inline-flex items-center rounded-md bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 text-xs font-bold text-orange-700 dark:text-orange-400 ring-1 ring-inset ring-orange-600/10 dark:ring-orange-500/20">
+                          {vencido && fatura.status !== "PAGO" && (
+                            <div className="text-[11px] text-red-600 dark:text-red-400 font-bold mt-0.5">
+                              Vencido
+                            </div>
+                          )}
+                          {vencendo && !vencido && fatura.status !== "PAGO" && (
+                            <div className="text-[11px] text-orange-600 dark:text-orange-400 font-bold mt-0.5">
                               Vence breve
-                            </span>
+                            </div>
                           )}
                         </div>
                       </td>
@@ -811,37 +998,47 @@ export function Faturas() {
                           </span>
                           {fatura.antecipado === 1 && (
                             <span className="inline-flex items-center rounded bg-indigo-50 dark:bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-400 border border-indigo-200/40 dark:border-indigo-500/10">
-                              Antecipada
+                              Antecipada{fatura.data_antecipacao ? ` em ${(() => {
+                                try {
+                                  const d = new Date(fatura.data_antecipacao + "T12:00:00");
+                                  if (isNaN(d.getTime())) return "";
+                                  return format(d, "dd/MM/yyyy");
+                                } catch (e) {
+                                  return "";
+                                }
+                              })()}` : ""}
                             </span>
                           )}
                         </div>
                       </td>
                       <td className="relative whitespace-nowrap py-5 pl-3 pr-6 text-right text-sm font-bold space-x-3">
-                        {fatura.status !== "PAGO" && (
+                        {fatura.status !== "PAGO" && fatura.status !== "RETIDO" && (
                           <button
                             onClick={() => handleMarcarPago(fatura.id)}
-                            className="text-emerald-600 hover:text-emerald-950 dark:hover:text-emerald-400 transition-colors"
+                            className="text-emerald-600 hover:text-emerald-950 dark:hover:text-emerald-400 transition-colors cursor-pointer"
                           >
                             Pago
                           </button>
                         )}
                         <button
                           onClick={() => openDetalhes(fatura)}
-                          className="text-indigo-600 hover:text-indigo-950 dark:hover:text-indigo-450 transition-colors"
+                          className="text-indigo-600 hover:text-indigo-950 dark:hover:text-indigo-450 transition-colors cursor-pointer"
                         >
                           Detalhes
                         </button>
-                        <button
-                          onClick={() => {
-                            setDeletingIds([fatura.id]);
-                            setDeleteReason("");
-                            setErrorMessage("");
-                            setShowDeleteModal(true);
-                          }}
-                          className="text-rose-600 hover:text-rose-950 dark:hover:text-rose-450 transition-colors"
-                        >
-                          Excluir
-                        </button>
+                        {fatura.status !== "PAGO" && fatura.status !== "RETIDO" && (
+                          <button
+                            onClick={() => {
+                              setRetidoId(fatura.id);
+                              setRetidoReason("");
+                              setRetidoErrorMessage("");
+                              setShowRetidoModal(true);
+                            }}
+                            className="text-rose-600 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300 transition-colors cursor-pointer"
+                          >
+                            Retido
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -907,9 +1104,30 @@ export function Faturas() {
                         <Icon className="mr-1 h-3 w-3" />
                         {statusInfo.label}
                       </span>
+                      {fatura.status === "PAGO" && fatura.data_pagamento && (
+                        <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 tracking-wide mt-0.5">
+                          {(() => {
+                            try {
+                              const d = new Date(fatura.data_pagamento + "T12:00:00");
+                              if (isNaN(d.getTime())) return "";
+                              return format(d, "dd/MM/yyyy");
+                            } catch (e) {
+                              return "";
+                            }
+                          })()}
+                        </span>
+                      )}
                       {fatura.antecipado === 1 && (
                         <span className="inline-flex items-center rounded bg-indigo-50 dark:bg-indigo-500/10 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 dark:text-indigo-400 border border-indigo-200/40 dark:border-indigo-500/10 uppercase tracking-wide">
-                          Antecipada
+                          Antecipada{fatura.data_antecipacao ? ` em ${(() => {
+                            try {
+                              const d = new Date(fatura.data_antecipacao + "T12:00:00");
+                              if (isNaN(d.getTime())) return "";
+                              return format(d, "dd/MM/yyyy");
+                            } catch (e) {
+                              return "";
+                            }
+                          })()}` : ""}
                         </span>
                       )}
                     </div>
@@ -927,9 +1145,9 @@ export function Faturas() {
                     </div>
                     <div>
                       <span className="text-slate-400 font-bold uppercase text-[9px] block">Vencimento</span>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <div className="flex flex-col gap-0.5 mt-0.5">
                         <span
-                          className={`font-semibold text-sm ${vencido ? "text-red-650 text-red-500" : "text-slate-800 dark:text-slate-200"}`}
+                          className={`font-semibold text-sm ${vencido && fatura.status !== "PAGO" ? "text-red-600 dark:text-red-400" : "text-slate-800 dark:text-slate-200"}`}
                         >
                           {(() => {
                             if (!fatura.vencimento) return "-";
@@ -942,15 +1160,28 @@ export function Faturas() {
                             }
                           })()}
                         </span>
-                        {vencido && (
-                          <span className="inline-flex items-center rounded-md bg-red-50 dark:bg-red-500/10 px-1.5 py-0.5 text-[9px] font-bold text-red-700 ring-1 ring-inset ring-red-600/10">
-                            Vencido
-                          </span>
+                        {fatura.status === "PAGO" && fatura.data_pagamento && (
+                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-extrabold">
+                            Pago em: {(() => {
+                              try {
+                                const d = new Date(fatura.data_pagamento + "T12:00:00");
+                                if (isNaN(d.getTime())) return "-";
+                                return format(d, "dd/MM/yyyy");
+                              } catch (e) {
+                                return "-";
+                              }
+                            })()}
+                          </div>
                         )}
-                        {vencendo && !vencido && (
-                          <span className="inline-flex items-center rounded-md bg-orange-50 dark:bg-orange-500/10 px-1.5 py-0.5 text-[9px] font-bold text-orange-700 dark:text-orange-400 ring-1 ring-inset ring-orange-600/10 dark:ring-orange-500/20">
+                        {vencido && fatura.status !== "PAGO" && (
+                          <div className="text-[10px] text-red-600 dark:text-red-400 font-extrabold">
+                            Vencido
+                          </div>
+                        )}
+                        {vencendo && !vencido && fatura.status !== "PAGO" && (
+                          <div className="text-[10px] text-orange-600 dark:text-orange-400 font-extrabold">
                             Breve
-                          </span>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -963,33 +1194,35 @@ export function Faturas() {
                         {formatCurrency(fatura.total)}
                       </span>
                     </div>
-                    <div className="flex gap-1.5">
-                      {fatura.status !== "PAGO" && (
+                    <div className="flex gap-1.5 font-bold">
+                      {fatura.status !== "PAGO" && fatura.status !== "RETIDO" && (
                         <button
                           onClick={() => handleMarcarPago(fatura.id)}
-                          className="inline-flex items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 px-3 py-2 text-xs font-black text-emerald-600 dark:text-emerald-400 transition-colors"
+                          className="inline-flex items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 px-3 py-2 text-xs font-black text-emerald-600 dark:text-emerald-400 transition-colors cursor-pointer"
                         >
                           Pagar
                         </button>
                       )}
                       <button
                         onClick={() => openDetalhes(fatura)}
-                        className="inline-flex items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-505/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 px-3 py-2 text-xs font-extrabold text-indigo-600 dark:text-indigo-400 transition-colors"
+                        className="inline-flex items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 px-3 py-2 text-xs font-extrabold text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
                       >
                         Detalhes
                       </button>
-                      <button
-                        onClick={() => {
-                          setDeletingIds([fatura.id]);
-                          setDeleteReason("");
-                          setErrorMessage("");
-                          setShowDeleteModal(true);
-                        }}
-                        className="inline-flex items-center justify-center rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/45 dark:hover:bg-red-950/90 p-2 text-xs font-bold text-red-600 dark:text-red-400 transition-colors"
-                        title="Excluir"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {fatura.status !== "PAGO" && fatura.status !== "RETIDO" && (
+                        <button
+                          onClick={() => {
+                            setRetidoId(fatura.id);
+                            setRetidoReason("");
+                            setRetidoErrorMessage("");
+                            setShowRetidoModal(true);
+                          }}
+                          className="inline-flex items-center justify-center rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/45 dark:hover:bg-red-950/90 p-2 text-xs font-bold text-red-600 dark:text-red-400 transition-colors cursor-pointer"
+                          title="Marcar como Retido"
+                        >
+                          <AlertCircle className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1082,22 +1315,28 @@ export function Faturas() {
                 </div>
 
                 <div
-                  className={`p-4 rounded-2xl border shadow-sm flex flex-col justify-center ${selectedFatura.status === "PAGO" ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20" : "bg-orange-50 dark:bg-orange-500/10 border-orange-200 dark:border-orange-500/20"}`}
+                  className={`p-4 rounded-2xl border shadow-sm flex flex-col justify-center ${
+                    selectedFatura.status === "PAGO"
+                      ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20 text-emerald-700 dark:text-emerald-400"
+                      : selectedFatura.status === "RETIDO"
+                      ? "bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/20 text-red-700 dark:text-red-400"
+                      : "bg-orange-50 dark:bg-orange-500/10 border-orange-200 dark:border-orange-500/20 text-orange-700 dark:text-orange-400"
+                  }`}
                 >
                   <div className="flex items-center mb-1">
                     <span className="text-xs font-bold uppercase tracking-wider opacity-70">
                       Status
                     </span>
                   </div>
-                  <div
-                    className={`font-bold flex items-center text-lg ${selectedFatura.status === "PAGO" ? "text-emerald-700" : "text-orange-700 dark:text-orange-400"}`}
-                  >
+                  <div className="font-bold flex items-center text-lg">
                     {selectedFatura.status === "PAGO" ? (
                       <CheckCircle className="h-5 w-5 mr-1.5" />
+                    ) : selectedFatura.status === "RETIDO" ? (
+                      <AlertCircle className="h-5 w-5 mr-1.5" />
                     ) : (
                       <Clock className="h-5 w-5 mr-1.5" />
                     )}
-                    {selectedFatura.status === "PAGO" ? "PAGO" : "PENDENTE"}
+                    {selectedFatura.status || "PENDENTE"}
                   </div>
                 </div>
               </div>
@@ -1183,55 +1422,71 @@ export function Faturas() {
                                 })()
                           }
                         </div>
-                        {isConfiguringDataRecebimento ? (
-                          <div className="flex items-center gap-0.5">
-                            <input
-                              type="date"
-                              value={newDataRecebimento}
-                              onChange={(e) => setNewDataRecebimento(e.target.value)}
-                              className="rounded-lg border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs p-1"
-                            />
-                            <button onClick={() => handleSaveDataRecebimento(selectedFatura.id)} className="text-emerald-600 hover:text-emerald-800"><CheckCircle className="h-4 w-4" /></button>
-                            <button onClick={() => setIsConfiguringDataRecebimento(false)} className="text-rose-600 hover:text-rose-800"><X className="h-4 w-4" /></button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setNewDataRecebimento(selectedFatura.data_recebimento || (selectedFatura.vencimento ? selectedFatura.vencimento.split("T")[0] : new Date().toISOString().split("T")[0]));
-                              setIsConfiguringDataRecebimento(true);
-                            }}
-                            className="text-indigo-600 hover:text-indigo-800 transition-colors"
-                          >
-                            <Calendar className="h-4 w-4" />
-                          </button>
+                        {selectedFatura.status !== "PAGO" && selectedFatura.status !== "RETIDO" && (
+                          isConfiguringDataRecebimento ? (
+                            <div className="flex items-center gap-0.5">
+                              <input
+                                type="date"
+                                value={newDataRecebimento}
+                                onChange={(e) => setNewDataRecebimento(e.target.value)}
+                                className="rounded-lg border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs p-1"
+                              />
+                              <button onClick={() => handleSaveDataRecebimento(selectedFatura.id)} className="text-emerald-600 hover:text-emerald-800"><CheckCircle className="h-4 w-4" /></button>
+                              <button onClick={() => setIsConfiguringDataRecebimento(false)} className="text-rose-600 hover:text-rose-800"><X className="h-4 w-4" /></button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setNewDataRecebimento(selectedFatura.data_recebimento || (selectedFatura.vencimento ? selectedFatura.vencimento.split("T")[0] : new Date().toISOString().split("T")[0]));
+                                setIsConfiguringDataRecebimento(true);
+                              }}
+                              className="text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
+                            >
+                              <Calendar className="h-4 w-4" />
+                            </button>
+                          )
                         )}
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto mt-4 sm:mt-0">
-                  {selectedFatura.status !== "PAGO" && (
+                <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto mt-4 sm:mt-0 font-bold">
+                  {selectedFatura.status !== "PAGO" && selectedFatura.status !== "RETIDO" ? (
+                    <>
+                      <button
+                        onClick={() => handleMarcarPago(selectedFatura.id)}
+                        className="inline-flex items-center justify-center rounded-xl bg-emerald-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 transition-colors w-full sm:w-auto cursor-pointer"
+                      >
+                        <CheckCircle className="mr-2 h-5 w-5" />
+                        Marcar como Pago
+                      </button>
+                      <button
+                        onClick={() => {
+                          setRetidoId(selectedFatura.id);
+                          setRetidoReason("");
+                          setRetidoErrorMessage("");
+                          setShowRetidoModal(true);
+                        }}
+                        className="inline-flex items-center justify-center rounded-xl bg-red-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-red-700 focus:outline-none transition-colors w-full sm:w-auto border-0 cursor-pointer"
+                      >
+                        <AlertCircle className="mr-2 h-5 w-5" />
+                        Retido (Infração)
+                      </button>
+                    </>
+                  ) : (
                     <button
-                      onClick={() => handleMarcarPago(selectedFatura.id)}
-                      className="inline-flex items-center justify-center rounded-xl bg-emerald-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 transition-colors w-full sm:w-auto"
+                      onClick={() => {
+                        setShowReopenModal(true);
+                        setReopenPassword("");
+                        setReopenError("");
+                      }}
+                      className="inline-flex items-center justify-center rounded-xl bg-amber-600 hover:bg-amber-700 px-6 py-3 text-sm font-bold text-white shadow-sm focus:outline-none transition-colors w-full sm:w-auto border-0 cursor-pointer"
                     >
-                      <CheckCircle className="mr-2 h-5 w-5" />
-                      Marcar como Pago
+                      <History className="mr-2 h-5 w-5" />
+                      Reabrir Fatura
                     </button>
                   )}
-                  <button
-                    onClick={() => {
-                      setDeletingIds([selectedFatura.id]);
-                      setDeleteReason("");
-                      setErrorMessage("");
-                      setShowDeleteModal(true);
-                    }}
-                    className="inline-flex items-center justify-center rounded-xl bg-red-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-red-700 focus:outline-none transition-colors w-full sm:w-auto border-0"
-                  >
-                    <Trash className="mr-2 h-5 w-5" />
-                    Excluir Fatura
-                  </button>
                 </div>
               </div>
 
@@ -1308,48 +1563,55 @@ export function Faturas() {
                         )}
                       </div>
                       
-                      <div className="flex gap-2 w-full sm:w-auto">
-                        {selectedFatura.antecipado === 1 ? (
-                          <>
-                            <button
-                              onClick={() => {
-                                // Toggle local configure form visibility
-                                setIsConfiguringAnticipation(!isConfiguringAnticipation);
-                                if (!isConfiguringAnticipation) {
+                      {selectedFatura.status !== "PAGO" ? (
+                        <div className="flex gap-2 w-full sm:w-auto">
+                          {selectedFatura.antecipado === 1 ? (
+                            <>
+                              <button
+                                onClick={() => {
+                                  // Toggle local configure form visibility
+                                  setIsConfiguringAnticipation(!isConfiguringAnticipation);
+                                  if (!isConfiguringAnticipation) {
+                                    setAntBanco(selectedFatura.banco_antecipacao || "BANCO ANTECIPA");
+                                    setAntTaxa(selectedFatura.taxa_banco !== undefined && selectedFatura.taxa_banco !== null ? selectedFatura.taxa_banco : 0);
+                                    setAntData(selectedFatura.data_antecipacao || (selectedFatura.data_nf ? selectedFatura.data_nf.split("T")[0] : new Date().toISOString().split("T")[0]));
+                                  }
+                                }}
+                                className="inline-flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-neutral-50 transition-colors shadow-sm"
+                              >
+                                <Settings className="mr-1.5 h-3.5 w-3.5" />
+                                {isConfiguringAnticipation ? "Fechar Edição" : "Editar Regras"}
+                              </button>
+                              <button
+                                onClick={() => handleSaveAnticipacao(selectedFatura.id, false)}
+                                className="inline-flex items-center justify-center rounded-lg bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-455 transition-colors"
+                              >
+                                Remover
+                              </button>
+                            </>
+                          ) : (
+                            !isConfiguringAnticipation && (
+                              <button
+                                onClick={() => {
+                                  setIsConfiguringAnticipation(true);
                                   setAntBanco(selectedFatura.banco_antecipacao || "BANCO ANTECIPA");
                                   setAntTaxa(selectedFatura.taxa_banco !== undefined && selectedFatura.taxa_banco !== null ? selectedFatura.taxa_banco : 0);
                                   setAntData(selectedFatura.data_antecipacao || (selectedFatura.data_nf ? selectedFatura.data_nf.split("T")[0] : new Date().toISOString().split("T")[0]));
-                                }
-                              }}
-                              className="inline-flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-neutral-50 transition-colors shadow-sm"
-                            >
-                              <Settings className="mr-1.5 h-3.5 w-3.5" />
-                              {isConfiguringAnticipation ? "Fechar Edição" : "Editar Regras"}
-                            </button>
-                            <button
-                              onClick={() => handleSaveAnticipacao(selectedFatura.id, false)}
-                              className="inline-flex items-center justify-center rounded-lg bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-455 transition-colors"
-                            >
-                              Remover
-                            </button>
-                          </>
-                        ) : (
-                          !isConfiguringAnticipation && (
-                            <button
-                              onClick={() => {
-                                setIsConfiguringAnticipation(true);
-                                setAntBanco(selectedFatura.banco_antecipacao || "BANCO ANTECIPA");
-                                setAntTaxa(selectedFatura.taxa_banco !== undefined && selectedFatura.taxa_banco !== null ? selectedFatura.taxa_banco : 0);
-                                setAntData(selectedFatura.data_antecipacao || (selectedFatura.data_nf ? selectedFatura.data_nf.split("T")[0] : new Date().toISOString().split("T")[0]));
-                              }}
-                              className="inline-flex items-center justify-center rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 text-xs font-bold transition-colors w-full sm:w-auto border-0"
-                            >
-                              <Plus className="mr-1.5 h-3.5 w-3.5" />
-                              Habilitar Antecipação
-                            </button>
-                          )
-                        )}
-                      </div>
+                                }}
+                                className="inline-flex items-center justify-center rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 text-xs font-bold transition-colors w-full sm:w-auto border-0"
+                              >
+                                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                                Habilitar Antecipação
+                              </button>
+                            )
+                          )}
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center rounded-full bg-slate-50 dark:bg-slate-800 px-3 py-1 text-xs font-extrabold text-amber-600 dark:text-amber-400 border border-slate-200 dark:border-slate-700">
+                          <AlertCircle className="mr-1.5 h-3.5 w-3.5 text-amber-500" />
+                          Modificações Bloqueadas (Pago)
+                        </div>
+                      )}
                     </div>
 
                     {/* Display info cards if we have an active anticipation OR if configuring */}
@@ -1400,8 +1662,8 @@ export function Faturas() {
                         {/* Progress Bar Portion */}
                         <div className="pt-2">
                           <div className="flex justify-between items-center text-xs text-slate-500 mb-1.5">
-                            <span className="font-semibold text-slate-650 dark:text-slate-400">Proporção retida pelo banco</span>
-                            <span className="font-extrabold text-rose-600 dark:text-rose-455">{formattedRatePercent.toString().replace(".", ",")}% sobre o bruto</span>
+                            <span className="font-semibold text-slate-600 dark:text-slate-400">Proporção retida pelo banco</span>
+                            <span className="font-extrabold text-rose-600 dark:text-rose-400">{formattedRatePercent.toString().replace(".", ",")}% sobre o bruto</span>
                           </div>
                           
                           {/* Elegant Bar Track */}
@@ -1505,9 +1767,50 @@ export function Faturas() {
                             )}
                           </div>
 
+                          {selectedFatura.status === "PAGO" && (
+                            <div className="flex justify-between items-center">
+                              <span className="text-slate-500 dark:text-slate-400 font-semibold">Data do Pagamento</span>
+                              {isConfiguringDataPagamento ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="date"
+                                    value={newDataPagamento}
+                                    onChange={(e) => setNewDataPagamento(e.target.value)}
+                                    className="rounded-lg border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm p-1 text-slate-900 dark:text-slate-100"
+                                  />
+                                  <button onClick={() => handleSaveDataPagamento(selectedFatura.id)} className="text-emerald-600 font-black text-xs hover:text-emerald-800">Salvar</button>
+                                  <button onClick={() => setIsConfiguringDataPagamento(false)} className="text-rose-600 font-black text-xs hover:text-rose-800">X</button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                                    {selectedFatura.data_pagamento ? (() => {
+                                      try {
+                                        const d = new Date(selectedFatura.data_pagamento + "T12:00:00");
+                                        if (isNaN(d.getTime())) return "-";
+                                        return format(d, "dd/MM/yyyy");
+                                      } catch (e) {
+                                        return "-";
+                                      }
+                                    })() : "-"}
+                                  </span>
+                                  <button
+                                    onClick={() => {
+                                      setNewDataPagamento(selectedFatura.data_pagamento || new Date().toISOString().split("T")[0]);
+                                      setIsConfiguringDataPagamento(true);
+                                    }}
+                                    className="text-emerald-600 hover:text-emerald-800 transition-colors"
+                                  >
+                                    <Calendar className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           <div className="flex justify-between items-center">
                             <span className="text-slate-500 dark:text-slate-400 font-semibold">Dias para vencer</span>
-                            <span className="font-bold text-indigo-650 dark:text-indigo-400">
+                            <span className="font-bold text-indigo-600 dark:text-indigo-400">
                               {days} {days === 1 ? "dia" : "dias"}
                             </span>
                           </div>
@@ -1725,31 +2028,155 @@ export function Faturas() {
         </div>
       )}
 
-      {showDeleteModal && (
+      {showPaymentModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-900/65 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-slate-100 dark:border-slate-800 animate-in zoom-in-95 duration-150">
+            <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-slate-50 dark:bg-slate-800/25">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600">
+                  <CheckCircle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Confirmar Pagamento
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Selecione a data de liquidação da fatura
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setShowPaymentModal(false);
+                  setPayingFaturaId(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 dark:bg-slate-800 p-2 rounded-full transition-colors border-0 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-400 font-medium">
+                Deseja marcar esta fatura como paga? Escolha a data correspondente do pagamento.
+              </p>
+
+              <div className="space-y-3">
+                <label className="flex items-center space-x-3 p-3 rounded-xl border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/20 cursor-pointer transition-colors">
+                  <input
+                    type="radio"
+                    name="paymentDateOption"
+                    checked={paymentDateOption === "today"}
+                    onChange={() => setPaymentDateOption("today")}
+                    className="h-4 w-4 text-emerald-600 border-slate-300 focus:ring-emerald-500"
+                  />
+                  <div className="flex-1">
+                    <span className="block text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Pago hoje
+                    </span>
+                    <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {(() => {
+                        try {
+                          return format(new Date(), "dd/MM/yyyy");
+                        } catch (e) {
+                          return "";
+                        }
+                      })()}
+                    </span>
+                  </div>
+                </label>
+
+                <label className="flex items-center space-x-3 p-3 rounded-xl border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/20 cursor-pointer transition-colors">
+                  <input
+                    type="radio"
+                    name="paymentDateOption"
+                    checked={paymentDateOption === "custom"}
+                    onChange={() => setPaymentDateOption("custom")}
+                    className="h-4 w-4 text-emerald-600 border-slate-300 focus:ring-emerald-500"
+                  />
+                  <div className="flex-1 space-y-2">
+                    <span className="block text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Outra data anterior
+                    </span>
+                    {paymentDateOption === "custom" && (
+                      <div className="custom-date-picker-container relative mt-1">
+                        <input
+                          ref={dateInputRef}
+                          type="date"
+                          value={customPaymentDate}
+                          onChange={(e) => setCustomPaymentDate(e.target.value)}
+                          onClick={(e) => {
+                            try {
+                              e.currentTarget.showPicker();
+                            } catch (err) {
+                              // fallback
+                            }
+                          }}
+                          className="custom-date-picker-input block w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-3 pr-10 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer z-10"
+                        />
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center text-slate-400 dark:text-white pointer-events-none z-20">
+                          <Calendar className="h-5 w-5" />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800/20 border-t border-slate-100 dark:border-slate-700/50 flex space-x-3 justify-end">
+              <button
+                onClick={() => {
+                  setShowPaymentModal(false);
+                  setPayingFaturaId(null);
+                }}
+                className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => {
+                  if (payingFaturaId) {
+                    const finalDate = paymentDateOption === "today" 
+                      ? new Date().toISOString().split("T")[0] 
+                      : customPaymentDate;
+                    executeMarcarPago(payingFaturaId, finalDate);
+                  }
+                }}
+                className="rounded-xl px-5 py-2.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm focus:outline-none transition-colors border-0 flex items-center cursor-pointer"
+              >
+                Confirmar Pagamento
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRetidoModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-900/65 backdrop-blur-sm">
           <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-slate-100 dark:border-slate-850 animate-in zoom-in-95 duration-150">
             <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-slate-50 dark:bg-slate-800/25">
               <div className="flex items-center space-x-3">
                 <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-500/10 flex items-center justify-center text-red-600">
-                  <Trash className="h-5 w-5" />
+                  <AlertCircle className="h-5 w-5" />
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                    Confirmar Exclusão
+                    Definir como Retido
                   </h3>
                   <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    {deletingIds.length === 1 
-                      ? "Excluindo 1 CT-e selecionado" 
-                      : `Excluindo ${deletingIds.length} CT-es selecionados`
+                    {retidoId 
+                      ? "Retendo pagamento de 1 fatura" 
+                      : `Retendo pagamento de ${selectedIds.length} faturas`
                     }
                   </p>
                 </div>
               </div>
               <button
-                disabled={isExcluting}
+                disabled={isSavingRetido}
                 onClick={() => {
-                  setShowDeleteModal(false);
-                  setDeletingIds([]);
+                  setShowRetidoModal(false);
+                  setRetidoId(null);
                 }}
                 className="text-slate-400 hover:text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 dark:bg-slate-800 p-2 rounded-full transition-colors disabled:opacity-50 border-0 cursor-pointer"
               >
@@ -1759,61 +2186,163 @@ export function Faturas() {
 
             <div className="p-6 space-y-4">
               <p className="text-sm text-slate-600 dark:text-slate-400 font-medium">
-                Esta ação é irreversível. Os dados do CT-e serão removidos das faturas ativas e enviados para a lista de excluídos.
+                Esta ação altera a situação da(s) fatura(s) para <strong>RETIDO</strong>. A empresa reterá o valor por conta de uma infração do motorista durante o transporte.
               </p>
 
               <div>
                 <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">
-                  Motivo da Exclusão <span className="text-red-500">*</span>
+                  Infração / Motivo da Retenção <span className="text-red-500">*</span>
                 </label>
                 <textarea
-                  disabled={isExcluting}
+                  disabled={isSavingRetido}
                   rows={3}
-                  value={deleteReason}
+                  value={retidoReason}
                   onChange={(e) => {
-                    setDeleteReason(e.target.value);
-                    if (e.target.value.trim() && errorMessage) setErrorMessage("");
+                    setRetidoReason(e.target.value);
+                    if (e.target.value.trim() && retidoErrorMessage) setRetidoErrorMessage("");
                   }}
-                  placeholder="Ex: CT-e refeito por erro de valores da tarifa, CTe substituído..."
+                  placeholder="Ex: Motorista cometeu infração de excesso de velocidade / avaria na carga..."
                   className="w-full rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium p-3 bg-white dark:bg-slate-900 border text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-red-550 focus:border-red-550 transition-shadow disabled:opacity-50"
                   required
                 />
               </div>
 
-              {errorMessage && (
+              {retidoErrorMessage && (
                 <div className="p-3 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 flex items-center animate-in fade-in duration-150">
                   <AlertCircle className="mr-2 h-4 w-4 shrink-0" />
-                  {errorMessage}
+                  {retidoErrorMessage}
                 </div>
               )}
             </div>
 
             <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800/20 border-t border-slate-100 dark:border-slate-700/50 flex space-x-3 justify-end">
               <button
-                disabled={isExcluting}
+                disabled={isSavingRetido}
                 onClick={() => {
-                  setShowDeleteModal(false);
-                  setDeletingIds([]);
+                  setShowRetidoModal(false);
+                  setRetidoId(null);
                 }}
                 className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-805 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 Cancelar
               </button>
               <button
-                disabled={isExcluting || !deleteReason.trim()}
-                onClick={handleConfirmExcluir}
-                className="rounded-xl px-5 py-2.5 text-sm font-bold text-white bg-red-600 hover:bg-red-700 shadow-sm focus:outline-none transition-colors border-0 disabled:opacity-55 disabled:cursor-not-allowed flex items-center cursor-pointer"
+                disabled={isSavingRetido || !retidoReason.trim()}
+                onClick={handleConfirmRetido}
+                className="rounded-xl px-5 py-2.5 text-sm font-bold text-white bg-red-600 hover:bg-red-700 shadow-sm focus:outline-none transition-colors border-0 disabled:opacity-55 disabled:cursor-not-allowed flex items-center cursor-pointer font-bold"
               >
-                {isExcluting ? (
+                {isSavingRetido ? (
                   <>
                     <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                     </svg>
-                    Excluindo...
+                    Salvando...
                   </>
                 ) : (
-                  "Confirmar Exclusão"
+                  "Confirmar Retenção"
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showReopenModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-900/65 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-slate-100 dark:border-slate-850 animate-in zoom-in-95 duration-150">
+            <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-slate-50 dark:bg-slate-800/25">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600">
+                  <History className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                    Reabrir Nota Fiscal
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Confirmação de segurança necessária
+                  </p>
+                </div>
+              </div>
+              <button
+                disabled={reopenLoading}
+                onClick={() => setShowReopenModal(false)}
+                className="text-slate-400 hover:text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 dark:bg-slate-800 p-2 rounded-full transition-colors disabled:opacity-50 border-0 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-400 font-medium">
+                Esta fatura está marcada como <strong>PAGO</strong> e está totalmente bloqueada para alterações. Para reabri-la para correções, confirme a sua senha.
+              </p>
+
+              <div className="bg-slate-50 dark:bg-slate-800/30 p-3.5 rounded-xl border border-slate-100 dark:border-slate-800">
+                <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block">
+                  USUÁRIO ATIVO
+                </span>
+                <span className="text-sm font-bold text-slate-700 dark:text-slate-300 block">
+                  {user?.nome || user?.username || "admin"} ({user?.username || "admin"})
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">
+                  Senha do Usuário Logado <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="password"
+                  disabled={reopenLoading}
+                  value={reopenPassword}
+                  onChange={(e) => {
+                    setReopenPassword(e.target.value);
+                    if (reopenError) setReopenError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && reopenPassword.trim() && !reopenLoading) {
+                      executeReabrirFatura(selectedFatura!.id);
+                    }
+                  }}
+                  placeholder="Digite sua senha de acesso"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium p-3 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 transition-shadow disabled:opacity-50"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              {reopenError && (
+                <div className="p-3 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 flex items-center animate-in fade-in duration-150">
+                  <AlertCircle className="mr-2 h-4 w-4 shrink-0" />
+                  {reopenError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800/20 border-t border-slate-100 dark:border-slate-700/50 flex space-x-3 justify-end">
+              <button
+                disabled={reopenLoading}
+                onClick={() => setShowReopenModal(false)}
+                className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                disabled={reopenLoading || !reopenPassword.trim()}
+                onClick={() => executeReabrirFatura(selectedFatura!.id)}
+                className="rounded-xl px-5 py-2.5 text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 shadow-sm focus:outline-none transition-colors border-0 disabled:opacity-55 disabled:cursor-not-allowed flex items-center cursor-pointer"
+              >
+                {reopenLoading ? (
+                  <>
+                    <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                    </svg>
+                    Validando...
+                  </>
+                ) : (
+                  "Confirmar Reabertura"
                 )}
               </button>
             </div>

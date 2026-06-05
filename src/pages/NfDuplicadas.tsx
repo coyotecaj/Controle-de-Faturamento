@@ -16,8 +16,9 @@ interface Viagem {
 }
 
 export function NfDuplicadas() {
-  const [activeTab, setActiveTab] = useState<'nf' | 'cte'>('nf');
+  const [activeTab, setActiveTab] = useState<'nf' | 'cte' | 'comp'>('nf');
   const [viagens, setViagens] = useState<Viagem[]>([]);
+  const [duplicateComplements, setDuplicateComplements] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -29,15 +30,96 @@ export function NfDuplicadas() {
   const fetchDuplicadas = async () => {
     setLoading(true);
     try {
-      const endpoint = activeTab === 'nf' ? "/api/viagens/duplicadas-nf" : "/api/viagens/duplicadas-cte";
-      const res = await fetch(endpoint);
-      const data = await res.json();
-      setViagens(data);
+      if (activeTab === 'comp') {
+        const res = await fetch("/api/viagens/diag-duplicate-complements");
+        const data = await res.json();
+        setDuplicateComplements(data.duplicates || []);
+      } else {
+        const endpoint = activeTab === 'nf' ? "/api/viagens/duplicadas-nf" : "/api/viagens/duplicadas-cte";
+        const res = await fetch(endpoint);
+        const data = await res.json();
+        setViagens(data);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const [confirmCompData, setConfirmCompData] = useState<{ parentId: number; parentCteNum: string; keepChildId: number; keepCteNum: string } | null>(null);
+  const [showAutoResolveConfirm, setShowAutoResolveConfirm] = useState(false);
+  const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const handleResolveCompClick = (parentId: number, parentCteNum: string, keepChildId: number, keepCteNum: string) => {
+    setConfirmCompData({ parentId, parentCteNum, keepChildId, keepCteNum });
+  };
+
+  const executeResolveComplement = async () => {
+    if (!confirmCompData) return;
+    const { parentId, keepChildId, keepCteNum } = confirmCompData;
+    setConfirmCompData(null);
+    try {
+      const res = await fetch("/api/viagens/resolve-duplicate-complements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ parent_cte_id: parentId, keep_child_id: keepChildId })
+      });
+      if (res.ok) {
+        setFeedback({
+          message: `✅ O CT-e complementar nº ${keepCteNum} foi mantido com sucesso e as outras duplicatas foram excluídas permanentemente!`,
+          type: 'success'
+        });
+        fetchDuplicadas();
+        window.dispatchEvent(new CustomEvent("duplicates-updated"));
+      } else {
+        const err = await res.json();
+        setFeedback({
+          message: `❌ ${err.error || "Erro ao resolver complementar duplicado."}`,
+          type: 'error'
+        });
+      }
+    } catch (e) {
+      console.error(e);
+      setFeedback({
+        message: "❌ Erro ao conectar ao servidor para resolver complementar.",
+        type: 'error'
+      });
+    }
+  };
+
+  const executeAutoResolveAllComplements = async () => {
+    setShowAutoResolveConfirm(false);
+    try {
+      const res = await fetch("/api/viagens/auto-resolve-all-duplicates", {
+        method: "POST"
+      });
+      if (res.ok) {
+        const result = await res.json();
+        setFeedback({
+          message: `♻️ Auto-resolução concluída! Foram encontrados e corrigidos problemas em seus lançamentos. Total de complementares duplicados excluídos: ${result.totalDeleted || 0}.`,
+          type: 'success'
+        });
+        fetchDuplicadas();
+        window.dispatchEvent(new CustomEvent("duplicates-updated"));
+      } else {
+        const err = await res.json();
+        setFeedback({
+          message: `❌ ${err.error || "Erro ao executar auto-resolução."}`,
+          type: 'error'
+        });
+      }
+    } catch (e) {
+      console.error(e);
+      setFeedback({
+        message: "❌ Erro ao conectar ao servidor para auto-resolução.",
+        type: 'error'
+      });
+    }
+  };
+
+  const autoResolveAllComplements = () => {
+    setShowAutoResolveConfirm(true);
   };
 
   useEffect(() => {
@@ -68,6 +150,7 @@ export function NfDuplicadas() {
          setIsDeleteModalOpen(false);
          setViagemToDelete(null);
          fetchDuplicadas();
+         window.dispatchEvent(new CustomEvent("duplicates-updated"));
        } else {
          const error = await res.json();
          alert(error.error || "Erro ao excluir a viagem.");
@@ -168,13 +251,15 @@ export function NfDuplicadas() {
             Viagens Duplicadas
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-2">
-            Gerencie viagens com números repetidos de {activeTab === 'nf' ? 'Nota Fiscal' : 'CT-e'}.
+            {activeTab === 'nf' && "Gerencie viagens com números repetidos de Nota Fiscal."}
+            {activeTab === 'cte' && "Gerencie viagens com números repetidos de CT-e."}
+            {activeTab === 'comp' && "Gerencie CT-es de origem com múltiplos CT-es complementares associados."}
           </p>
         </div>
-        <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl self-start">
+        <div className="flex flex-wrap items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl self-start">
           <button
             onClick={() => setActiveTab('nf')}
-            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all cursor-pointer ${
               activeTab === 'nf' 
                 ? "bg-white dark:bg-slate-700 text-indigo-600 shadow-sm" 
                 : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
@@ -184,7 +269,7 @@ export function NfDuplicadas() {
           </button>
           <button
             onClick={() => setActiveTab('cte')}
-            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all cursor-pointer ${
               activeTab === 'cte' 
                 ? "bg-white dark:bg-slate-700 text-indigo-600 shadow-sm" 
                 : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
@@ -192,7 +277,17 @@ export function NfDuplicadas() {
           >
             Por CT-e
           </button>
-          <div className="w-[1px] h-4 bg-slate-200 dark:bg-slate-700 mx-1" />
+          <button
+            onClick={() => setActiveTab('comp')}
+            className={`px-4 py-2 rounded-xl text-sm font-bold transition-all cursor-pointer ${
+              activeTab === 'comp' 
+                ? "bg-white dark:bg-slate-700 text-indigo-600 shadow-sm" 
+                : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+            }`}
+          >
+            Complementares Duplicados
+          </button>
+          <div className="w-[1px] h-4 bg-slate-200 dark:bg-slate-700 mx-1 hidden sm:block" />
           <button 
             onClick={fetchDuplicadas}
             className="p-2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
@@ -204,7 +299,7 @@ export function NfDuplicadas() {
       </div>
 
       <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-700 mb-8 shadow-sm">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
@@ -238,26 +333,26 @@ export function NfDuplicadas() {
             ))}
           </select>
 
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full pl-10 pr-2 py-2 bg-slate-50 dark:bg-slate-800 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500"
-                title="Data Inicial"
-              />
-            </div>
-            <div className="relative flex-1">
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full px-4 py-2 bg-slate-50 dark:bg-slate-800 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500"
-                title="Data Final"
-              />
-            </div>
+          <div className="relative">
+            <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full pl-10 pr-4 py-2 bg-slate-50 dark:bg-slate-800 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500"
+              title="Data Inicial"
+            />
+          </div>
+
+          <div className="relative">
+            <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full pl-10 pr-4 py-2 bg-slate-50 dark:bg-slate-800 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500"
+              title="Data Final"
+            />
           </div>
         </div>
         
@@ -283,7 +378,114 @@ export function NfDuplicadas() {
         )}
       </div>
 
-      {loading ? (
+      {activeTab === 'comp' ? (
+        loading ? (
+          <div className="flex items-center justify-center py-20">
+            <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
+          </div>
+        ) : duplicateComplements.length === 0 ? (
+          <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800 rounded-3xl p-12 text-center">
+            <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-800/50 rounded-full flex items-center justify-center mx-auto mb-4">
+              <AlertTriangle className="w-8 h-8 text-emerald-600" />
+            </div>
+            <h2 className="text-xl font-bold text-emerald-950 dark:text-emerald-300">Resolução de Complementares Perfeita!</h2>
+            <p className="text-emerald-700 dark:text-emerald-400 mt-2 text-sm">
+              Nenhuma duplicidade encontrada: todos os seus CT-es originais possuem no máximo 1 CT-e complementar ativo.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-8 animate-fade-in">
+            {/* Top Auto Repair Box */}
+            <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/45 rounded-3xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div className="flex-1">
+                <h3 className="font-bold text-slate-905 text-amber-900 dark:text-amber-400 text-lg flex items-center gap-2">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  Consolidação em Lote Disponível
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
+                  Sistema identificou <strong>{duplicateComplements.length} casos</strong> de múltiplos complementares vinculados ao mesmo CT-e de origem. 
+                  Por regra fiscal e auditoria, apenas <strong>1 complementar</strong> é permitido. 
+                  Você pode usar a auto-resolução abaixo para consolidar tudo instantaneamente mantendo o registro complementar mais recente.
+                </p>
+              </div>
+              <button
+                id="btn-auto-resolve-all-complements"
+                onClick={autoResolveAllComplements}
+                className="w-full md:w-auto bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-6 py-3.5 rounded-2xl shadow-lg shadow-amber-600/10 transition-all hover:-translate-y-0.5 cursor-pointer shrink-0 text-center uppercase tracking-wider"
+              >
+                Auto-Resolver Tudo (Manter os mais novos)
+              </button>
+            </div>
+
+            {duplicateComplements.map((group) => {
+              const { parent, children } = group;
+              return (
+                <div key={parent.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
+                  <div className="bg-orange-50/75 dark:bg-orange-905/10 dark:bg-orange-950/20 px-6 py-4.5 border-b border-orange-100 dark:border-orange-900/50 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                    <div>
+                      <span className="bg-orange-100 dark:bg-orange-900/40 text-orange-705 dark:text-orange-400 px-3     py-1 rounded-full text-xs font-bold mr-3 uppercase">
+                        CT-e de Origem: {parent.cte}
+                      </span>
+                      <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Nota Fiscal: <strong className="font-bold text-slate-900 dark:text-slate-100">{parent.nota_fiscal || "não informada"}</strong> &bull; Motorista: <strong className="font-bold text-slate-900 dark:text-slate-100">{parent.motorista_nome}</strong>
+                      </span>
+                    </div>
+                    <span className="bg-rose-50 dark:bg-rose-950/35 text-rose-700 dark:text-rose-455 border border-rose-100 dark:border-rose-900/40 px-3 py-1 rounded-xl text-xs font-black">
+                      {children.length} lançamentos vinculados
+                    </span>
+                  </div>
+
+                  <div className="p-4 bg-slate-50/50 dark:bg-slate-800/15 border-b border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 font-semibold leading-normal">
+                    Este lançamento de origem (Valor: R$ {parent.total?.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) possui {children.length} pagamentos complementares. Por regra, selecione qual deve permanecer ativo. O outro será excluído permanentemente do banco de dados.
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                      <thead className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase bg-slate-50/30 dark:bg-slate-800/25">
+                        <tr>
+                          <th className="px-6 py-4">CT-e Complementar</th>
+                          <th className="px-6 py-4">Data Emissão</th>
+                          <th className="px-6 py-4 text-emerald-600 dark:text-emerald-400 font-bold">Valor</th>
+                          <th className="px-6 py-4 text-right">Ação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                        {children.map((child: any, idx: number) => (
+                          <tr key={child.id} className="hover:bg-slate-50/30 dark:hover:bg-slate-800/30 transition-colors">
+                            <td className="px-6 py-4 font-bold text-slate-950 dark:text-white flex items-center gap-2">
+                              Nº {child.cte}
+                              {idx === 0 && (
+                                <span className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 text-[9px] px-2 py-0.5 rounded-full font-bold">
+                                  Mais Recente
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-6 py-4 text-slate-600 dark:text-slate-300 text-xs font-medium">
+                              {child.data_emissao_cte ? child.data_emissao_cte.split('-').reverse().join('/') : "-"}
+                            </td>
+                            <td className="px-6 py-4 font-extrabold text-emerald-600 dark:text-emerald-400">
+                              R$ {child.total?.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-6 py-4 text-right">
+                              <button
+                                onClick={() => handleResolveCompClick(parent.id, parent.cte, child.id, child.cte)}
+                                className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/20 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-900/50 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-sm"
+                              >
+                                Manter este e Excluir duplicados
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+      loading ? (
         <div className="flex items-center justify-center py-20">
           <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
         </div>
@@ -301,12 +503,21 @@ export function NfDuplicadas() {
         <div className="space-y-8">
           {Object.entries(grouped).map(([keyValue, items]) => {
             const vItems = items as Viagem[];
+            const sortedItems = [...vItems].sort((a, b) => {
+              const dateA = a.data_nf || "";
+              const dateB = b.data_nf || "";
+              if (dateA !== dateB) {
+                return dateB.localeCompare(dateA);
+              }
+              return b.id - a.id;
+            });
+            const mostRecentId = sortedItems.length > 0 ? sortedItems[0].id : null;
             return (
             <div key={keyValue} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
               <div className="bg-orange-50 dark:bg-orange-900/20 px-6 py-4 border-b border-orange-100 dark:border-orange-800 flex justify-between items-center">
                 <div className="flex items-center">
                   <span className="bg-orange-100 dark:bg-orange-800 text-orange-700 dark:text-orange-300 px-3 py-1 rounded-full text-xs font-bold mr-3 uppercase">
-                    {activeTab}: {keyValue}
+                    {activeTab === 'nf' ? "NF" : "CT-e"}: {keyValue}
                   </span>
                   <span className="text-sm font-medium text-orange-800 dark:text-orange-400">
                     {vItems.length} ocorrências encontradas
@@ -329,9 +540,16 @@ export function NfDuplicadas() {
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
                     {vItems.map((v) => (
-                      <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                      <tr key={v.id} className="hover:bg-slate-55 dark:hover:bg-slate-800/50 transition-colors">
                         <td className="px-6 py-4 font-bold text-slate-900 dark:text-slate-100">
-                          {activeTab === 'nf' ? v.cte : (v.nota_fiscal || "N/A")}
+                          <div className="flex items-center gap-2">
+                            <span>{activeTab === 'nf' ? v.cte : (v.nota_fiscal || "N/A")}</span>
+                            {v.id === mostRecentId && (
+                              <span className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 text-[9px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap shrink-0">
+                                Mais Recente
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-6 py-4 text-slate-600 dark:text-slate-300">
                           {v.data_nf ? v.data_nf.split('-').reverse().join('/') : "-"}
@@ -369,14 +587,14 @@ export function NfDuplicadas() {
           );
         })}
       </div>
-      )}
+      ))}
 
       {isDeleteModalOpen && viagemToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
           <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xl w-full max-w-md overflow-hidden max-h-[90vh] flex flex-col animate-in zoom-in-95 duration-200">
-            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-red-50/50">
-              <h3 className="text-lg font-bold text-red-900 flex items-center">
-                <Trash2 className="h-5 w-5 mr-2 text-red-600" />
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-red-50 dark:bg-slate-800">
+              <h3 className="text-lg font-bold text-red-950 dark:text-red-200 flex items-center">
+                <Trash2 className="h-5 w-5 mr-2 text-red-650 dark:text-red-400" />
                 Excluir Duplicata
               </h3>
               <button
@@ -440,6 +658,122 @@ export function NfDuplicadas() {
                 className="rounded-xl px-4 py-2 text-sm font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 Excluir Viagem
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmCompData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xl w-full max-w-md overflow-hidden max-h-[90vh] flex flex-col animate-in zoom-in-95 duration-200">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-indigo-55 dark:bg-slate-800">
+              <h3 className="text-lg font-bold text-indigo-950 dark:text-white flex items-center">
+                <AlertTriangle className="h-5 w-5 mr-2 text-indigo-650 dark:text-indigo-400" />
+                Manter Complementar Desejado
+              </h3>
+              <button
+                onClick={() => setConfirmCompData(null)}
+                className="text-slate-400 hover:text-slate-700 dark:text-slate-300"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6">
+              <p className="text-sm text-slate-705 dark:text-slate-305 mb-4 font-medium leading-relaxed">
+                Você escolheu manter o CT-e complementar <span className="font-bold text-indigo-600">Nº {confirmCompData.keepCteNum}</span>.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800">
+                ⚠️ <span className="font-bold">Atenção:</span> Todos os outros complementos duplicados vinculados ao CT-e de origem <span className="font-bold">Nº {confirmCompData.parentCteNum}</span> serão permanentemente excluídos do sistema de forma irreversível.
+              </p>
+            </div>
+
+            <div className="p-6 border-t border-slate-100 dark:border-slate-700/50 flex justify-end gap-3 bg-slate-50 dark:bg-slate-800/50">
+              <button
+                onClick={() => setConfirmCompData(null)}
+                className="rounded-xl px-4 py-2 font-bold text-sm text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={executeResolveComplement}
+                className="rounded-xl px-4 py-2 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors"
+              >
+                Confirmar e Excluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAutoResolveConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xl w-full max-w-md overflow-hidden max-h-[90vh] flex flex-col animate-in zoom-in-95 duration-200">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700/50 flex items-center justify-between bg-amber-55 dark:bg-slate-800">
+              <h3 className="text-lg font-bold text-amber-950 dark:text-white flex items-center">
+                <AlertTriangle className="h-5 w-5 mr-2 text-amber-600 dark:text-amber-400" />
+                Auto-resolver Todas Duplicidades
+              </h3>
+              <button
+                onClick={() => setShowAutoResolveConfirm(false)}
+                className="text-slate-400 hover:text-slate-700 dark:text-slate-300"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6">
+              <p className="text-sm text-slate-705 dark:text-slate-305 mb-4 font-medium leading-relaxed">
+                Esta funcionalidade irá analisar todas as duplicidades de complementares e manterá em cada grupo apenas o registro mais recente, excluindo automaticamente as versões antigas duplicadas.
+              </p>
+              <p className="text-xs text-rose-650 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 p-3.5 rounded-2xl border border-rose-100 dark:border-rose-900/30">
+                🚨 <span className="font-bold">Ação definitiva:</span> Os registros complementares mais antigos duplicados serão deletados permanentemente do banco de dados. Deseja prosseguir de forma automática?
+              </p>
+            </div>
+
+            <div className="p-6 border-t border-slate-100 dark:border-slate-700/50 flex justify-end gap-3 bg-slate-50 dark:bg-slate-800/50">
+              <button
+                onClick={() => setShowAutoResolveConfirm(false)}
+                className="rounded-xl px-4 py-2 font-bold text-sm text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={executeAutoResolveAllComplements}
+                className="rounded-xl px-4 py-2 text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors"
+              >
+                Sim, Auto-Resolver Tudo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {feedback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xl w-full max-w-sm overflow-hidden flex flex-col animate-in zoom-in-95 duration-200">
+            <div className="p-6 text-center">
+              <div className="mx-auto flex items-center justify-center h-12 w-12 rounded-full mb-4 bg-slate-100 dark:bg-slate-800">
+                {feedback.type === 'success' ? (
+                  <span className="text-2xl">✅</span>
+                ) : (
+                  <span className="text-2xl">❌</span>
+                )}
+              </div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">
+                {feedback.type === 'success' ? 'Sucesso!' : 'Aconteceu um Erro'}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed font-semibold">
+                {feedback.message}
+              </p>
+            </div>
+            <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-700/50 text-center">
+              <button
+                onClick={() => setFeedback(null)}
+                className="w-full rounded-xl px-4 py-2 font-bold text-xs text-white bg-slate-850 hover:bg-slate-900 dark:bg-slate-750 dark:hover:bg-slate-700 transition-colors"
+              >
+                OK
               </button>
             </div>
           </div>

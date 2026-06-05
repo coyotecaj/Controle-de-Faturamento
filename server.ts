@@ -103,22 +103,57 @@ async function startServer() {
     const totalViagensQuery = applyDateFilter("SELECT count(*) as count FROM viagens", "data_nf", false);
     const totalViagens = db.prepare(totalViagensQuery.sql).get(...totalViagensQuery.params) as { count: number };
 
+    // Bruto of all trips
+    const totalViagensBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens", "data_nf", false);
+    const totalViagensBrutoRow = db.prepare(totalViagensBrutoQuery.sql).get(...totalViagensBrutoQuery.params) as { total: number | null };
+
     const freteTotalQuery = applyDateFilter("SELECT sum(frete) as total FROM viagens", "data_nf", false);
     const freteTotalRow = db.prepare(freteTotalQuery.sql).get(...freteTotalQuery.params) as { total: number | null };
 
-    const faturasTotalQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'PAGO' OR status IS NULL)", "data_nf", true);
+    const faturasTotalQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL)", "data_nf", true);
     const faturasTotalRow = db.prepare(faturasTotalQuery.sql).get(...faturasTotalQuery.params) as { total: number | null };
 
-    const faturamentoTotalQuery = applyDateFilter("SELECT sum(total) as total FROM viagens", "data_nf", false);
+    const faturasPendentesBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL)", "data_nf", true);
+    const faturasPendentesBrutoRow = db.prepare(faturasPendentesBrutoQuery.sql).get(...faturasPendentesBrutoQuery.params) as { total: number | null };
+
+    const faturamentoTotalQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
     const faturamentoTotalRow = db.prepare(faturamentoTotalQuery.sql).get(...faturamentoTotalQuery.params) as { total: number | null };
+
+    const faturamentoTotalBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
+    const faturamentoTotalBrutoRow = db.prepare(faturamentoTotalBrutoQuery.sql).get(...faturamentoTotalBrutoQuery.params) as { total: number | null };
 
     const totalRecebidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE status = 'PAGO'", "data_nf", true);
     const totalRecebidoRow = db.prepare(totalRecebidoQuery.sql).get(...totalRecebidoQuery.params) as { total: number | null };
 
-    const totalVencidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'PAGO' OR status IS NULL) AND vencimento < date('now') AND vencimento != '' AND vencimento IS NOT NULL", "data_nf", true);
+    const totalRecebidoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE status = 'PAGO'", "data_nf", true);
+    const totalRecebidoBrutoRow = db.prepare(totalRecebidoBrutoQuery.sql).get(...totalRecebidoBrutoQuery.params) as { total: number | null };
+
+    const totalVencidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL) AND vencimento < date('now') AND vencimento != '' AND vencimento IS NOT NULL", "data_nf", true);
     const totalVencidoRow = db.prepare(totalVencidoQuery.sql).get(...totalVencidoQuery.params) as { total: number | null };
 
-    const previsaoQuery = applyDateFilter("SELECT COALESCE(data_recebimento, vencimento) as date, sum(total) as value FROM viagens WHERE COALESCE(data_recebimento, vencimento) IS NOT NULL AND status != 'PAGO' AND COALESCE(data_recebimento, vencimento) != ''", "COALESCE(data_recebimento, vencimento)", true);
+    const totalVencidoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL) AND vencimento < date('now') AND vencimento != '' AND vencimento IS NOT NULL", "data_nf", true);
+    const totalVencidoBrutoRow = db.prepare(totalVencidoBrutoQuery.sql).get(...totalVencidoBrutoQuery.params) as { total: number | null };
+
+    const totalRetidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE status = 'RETIDO'", "data_nf", true);
+    const totalRetidoRow = db.prepare(totalRetidoQuery.sql).get(...totalRetidoQuery.params) as { total: number | null };
+
+    const totalRetidoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE status = 'RETIDO'", "data_nf", true);
+    const totalRetidoBrutoRow = db.prepare(totalRetidoBrutoQuery.sql).get(...totalRetidoBrutoQuery.params) as { total: number | null };
+
+    const totalAntecipadoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE antecipado = 1", "data_nf", true);
+    const totalAntecipadoRow = db.prepare(totalAntecipadoQuery.sql).get(...totalAntecipadoQuery.params) as { total: number | null };
+
+    const totalAntecipadoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE antecipado = 1", "data_nf", true);
+    const totalAntecipadoBrutoRow = db.prepare(totalAntecipadoBrutoQuery.sql).get(...totalAntecipadoBrutoQuery.params) as { total: number | null };
+
+    // Complementary values
+    const totalComplementarQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE parent_cte_id IS NOT NULL", "data_nf", true);
+    const totalComplementarRow = db.prepare(totalComplementarQuery.sql).get(...totalComplementarQuery.params) as { total: number | null };
+
+    const totalComplementarBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE parent_cte_id IS NOT NULL", "data_nf", true);
+    const totalComplementarBrutoRow = db.prepare(totalComplementarBrutoQuery.sql).get(...totalComplementarBrutoQuery.params) as { total: number | null };
+
+    const previsaoQuery = applyDateFilter("SELECT COALESCE(data_recebimento, vencimento) as date, sum(total) as value FROM viagens WHERE COALESCE(data_recebimento, vencimento) IS NOT NULL AND status != 'PAGO' AND status != 'RETIDO' AND COALESCE(data_recebimento, vencimento) != ''", "COALESCE(data_recebimento, vencimento)", true);
     const previsaoRows = db
       .prepare(previsaoQuery.sql + " GROUP BY date ORDER BY date ASC LIMIT 10")
       .all(...previsaoQuery.params) as { date: string; value: number }[];
@@ -177,7 +212,7 @@ async function startServer() {
       else decIdx = 2;
 
       if (v.status === "PAGO") producaoMensal[decIdx].recebido += v.total || 0;
-      else producaoMensal[decIdx].previsto += v.total || 0;
+      else if (v.status !== "RETIDO") producaoMensal[decIdx].previsto += v.total || 0;
 
       // Semana approx
       const semIdx = Math.ceil(day / 7);
@@ -186,7 +221,8 @@ async function startServer() {
 
       if (v.status === "PAGO")
         producaoSemanalObj[semName].recebido += v.total || 0;
-      else producaoSemanalObj[semName].previsto += v.total || 0;
+      else if (v.status !== "RETIDO")
+        producaoSemanalObj[semName].previsto += v.total || 0;
     });
 
     const producaoSemanal = Object.values(producaoSemanalObj);
@@ -195,37 +231,49 @@ async function startServer() {
       SELECT COALESCE(m.nome, 'Não informado') as motorista_nome, COUNT(v.id) as viagens, SUM(v.total) as total
       FROM viagens v
       LEFT JOIN motoristas m ON v.motorista_id = m.id
+      WHERE (v.status != 'RETIDO' OR v.status IS NULL)
     `;
     let prodMotoristasParams: any[] = [];
     if (startDate || endDate) {
-      const q = applyDateFilter(prodMotoristasSql, "v.data_nf", false);
+      const q = applyDateFilter(prodMotoristasSql, "v.data_nf", true);
       prodMotoristasSql = q.sql;
       prodMotoristasParams = q.params;
     } else {
-      prodMotoristasSql += " WHERE strftime('%Y-%m', v.data_nf) = strftime('%Y-%m', 'now')";
+      prodMotoristasSql += " AND strftime('%Y-%m', v.data_nf) = strftime('%Y-%m', 'now')";
     }
     prodMotoristasSql += " GROUP BY m.nome ORDER BY total DESC";
     const producaoMotoristas = db.prepare(prodMotoristasSql).all(...prodMotoristasParams);
 
-    const filialQuery = applyDateFilter("SELECT COALESCE(filial, 'Não Informada') as name, SUM(total) as value FROM viagens", "data_nf", false);
+    const filialQuery = applyDateFilter("SELECT COALESCE(filial, 'Não Informada') as name, SUM(total) as value FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
     const faturamentoPorFilial = db.prepare(filialQuery.sql + " GROUP BY filial ORDER BY value DESC").all(...filialQuery.params);
 
-    const produtoQuery = applyDateFilter("SELECT COALESCE(produto, 'Não Informado') as name, SUM(total) as total, SUM(quantidade) as volume FROM viagens", "data_nf", false);
+    const produtoQuery = applyDateFilter("SELECT COALESCE(produto, 'Não Informado') as name, SUM(total) as total, SUM(quantidade) as volume FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
     const faturamentoPorProduto = db.prepare(produtoQuery.sql + " GROUP BY produto ORDER BY total DESC LIMIT 10").all(...produtoQuery.params);
 
-    const faturamentoDataQuery = applyDateFilter("SELECT strftime('%d/%m', data_nf) as date, SUM(total) as total, COUNT(*) as fretes FROM viagens", "data_nf", false);
+    const faturamentoDataQuery = applyDateFilter("SELECT strftime('%d/%m', data_nf) as date, SUM(total) as total, COUNT(*) as fretes FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
     const faturamentoPorData = db.prepare(faturamentoDataQuery.sql + " GROUP BY data_nf ORDER BY data_nf ASC LIMIT 30").all(...faturamentoDataQuery.params);
 
-    const rotasQuery = applyDateFilter("SELECT COALESCE(TRIM(coleta), '...') || ' → ' || COALESCE(TRIM(destino), '...') as rota, COUNT(*) as fretes, SUM(total) as total FROM viagens", "data_nf", false);
+    const rotasQuery = applyDateFilter("SELECT COALESCE(TRIM(coleta), '...') || ' → ' || COALESCE(TRIM(destino), '...') as rota, COUNT(*) as fretes, SUM(total) as total FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
     const topRotas = db.prepare(rotasQuery.sql + " GROUP BY TRIM(coleta), TRIM(destino) ORDER BY total DESC LIMIT 15").all(...rotasQuery.params);
 
     res.json({
       totalViagens: totalViagens.count,
+      totalViagensBruto: totalViagensBrutoRow.total || 0,
       freteTotal: freteTotalRow.total || 0,
       faturasPendentesTotal: faturasTotalRow.total || 0,
+      faturasPendentesBruto: faturasPendentesBrutoRow.total || 0,
       faturamentoTotal: faturamentoTotalRow.total || 0,
+      faturamentoTotalBruto: faturamentoTotalBrutoRow.total || 0,
       totalRecebido: totalRecebidoRow.total || 0,
+      totalRecebidoBruto: totalRecebidoBrutoRow.total || 0,
       totalVencido: totalVencidoRow.total || 0,
+      totalVencidoBruto: totalVencidoBrutoRow.total || 0,
+      totalRetido: totalRetidoRow.total || 0,
+      totalRetidoBruto: totalRetidoBrutoRow.total || 0,
+      totalAntecipado: totalAntecipadoRow.total || 0,
+      totalAntecipadoBruto: totalAntecipadoBrutoRow.total || 0,
+      totalComplementar: totalComplementarRow.total || 0,
+      totalComplementarBruto: totalComplementarBrutoRow.total || 0,
       previsaoRecebimentos,
       producaoMensal,
       producaoSemanal,
@@ -426,7 +474,10 @@ async function startServer() {
         v.cliente_id, 
         c.razao_social as cliente_nome,
         v.total as value, 
-        v.status
+        v.status,
+        v.data_pagamento,
+        v.antecipado,
+        v.data_antecipacao
       FROM viagens v
       LEFT JOIN clientes c ON v.cliente_id = c.id
       WHERE v.status != 'EXCLUIDA'
@@ -663,6 +714,156 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
   return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
 }
 
+  app.get("/api/viagens/diag-duplicate-complements/count", (req, res) => {
+    try {
+      const rows = db.prepare(`
+        SELECT parent_cte_id
+        FROM viagens
+        WHERE parent_cte_id IS NOT NULL
+        GROUP BY parent_cte_id
+        HAVING COUNT(*) > 1
+      `).all() as any[];
+      res.json({ count: rows.length });
+    } catch (err: any) {
+      console.error("Erro na contagem de complementares duplicados:", err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/viagens/diag-duplicate-complements", (req, res) => {
+    try {
+      const duplicates = db.prepare(`
+        SELECT parent_cte_id, COUNT(*) as child_count
+        FROM viagens
+        WHERE parent_cte_id IS NOT NULL
+        GROUP BY parent_cte_id
+        HAVING child_count > 1
+      `).all() as any[];
+
+      const result = [];
+      for (const dup of duplicates) {
+        const parent = db.prepare(`
+          SELECT v.*, m.nome as motorista_nome, c.razao_social as cliente_nome 
+          FROM viagens v
+          LEFT JOIN motoristas m ON v.motorista_id = m.id
+          LEFT JOIN clientes c ON v.cliente_id = c.id
+          WHERE v.id = ?
+        `).get(dup.parent_cte_id) as any;
+
+        const children = db.prepare(`
+          SELECT v.*, m.nome as motorista_nome, c.razao_social as cliente_nome
+          FROM viagens v
+          LEFT JOIN motoristas m ON v.motorista_id = m.id
+          LEFT JOIN clientes c ON v.cliente_id = c.id
+          WHERE v.parent_cte_id = ?
+          ORDER BY v.cte DESC, v.id DESC
+        `).all(dup.parent_cte_id) as any[];
+
+        if (parent) {
+          result.push({
+            parent,
+            children,
+            child_count: dup.child_count
+          });
+        }
+      }
+
+      res.json({ success: true, duplicates: result });
+    } catch (err: any) {
+      console.error("Erro no diagnóstico de complementares:", err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/viagens/resolve-duplicate-complements", (req, res) => {
+    try {
+      const { parent_cte_id, keep_child_id } = req.body;
+      if (!parent_cte_id || !keep_child_id) {
+        return res.status(400).json({ error: "Parâmetros inválidos." });
+      }
+
+      const childToKeep = db.prepare("SELECT id, cte FROM viagens WHERE id = ? AND parent_cte_id = ?").get(keep_child_id, parent_cte_id) as any;
+      if (!childToKeep) {
+        return res.status(404).json({ error: "Complementar a manter não encontrado ou não pertence a este CT-e original." });
+      }
+
+      const childrenToDelete = db.prepare("SELECT id, cte FROM viagens WHERE parent_cte_id = ? AND id != ?").all(parent_cte_id, keep_child_id) as any[];
+
+      const deleteStmt = db.prepare("DELETE FROM viagens WHERE id = ?");
+      for (const deleteCh of childrenToDelete) {
+        deleteStmt.run(deleteCh.id);
+        
+        db.prepare(`
+          INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+          VALUES (?, ?, ?)
+        `).run(
+          parent_cte_id,
+          "EXCLUSÃO DE COMPLEMENTAR DUPLICADO",
+          `O CT-e complementar duplicado nº ${deleteCh.cte} (ID: ${deleteCh.id}) foi excluído para manter apenas o CT-e complementar nº ${childToKeep.cte} (ID: ${childToKeep.id}).`
+        );
+      }
+
+      res.json({ success: true, deleted: childrenToDelete.map(c => c.cte) });
+    } catch (err: any) {
+      console.error("Erro ao resolver complementar duplicado:", err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/viagens/auto-resolve-all-duplicates", (req, res) => {
+    try {
+      const duplicates = db.prepare(`
+        SELECT parent_cte_id, COUNT(*) as child_count
+        FROM viagens
+        WHERE parent_cte_id IS NOT NULL
+        GROUP BY parent_cte_id
+        HAVING child_count > 1
+      `).all() as any[];
+
+      let totalDeleted = 0;
+      const details = [];
+
+      for (const dup of duplicates) {
+        const children = db.prepare(`
+          SELECT id, cte FROM viagens 
+          WHERE parent_cte_id = ? 
+          ORDER BY cte DESC, id DESC
+        `).all(dup.parent_cte_id) as any[];
+
+        if (children.length > 1) {
+          const keep = children[0];
+          const toDelete = children.slice(1);
+
+          const deleteStmt = db.prepare("DELETE FROM viagens WHERE id = ?");
+          for (const target of toDelete) {
+            deleteStmt.run(target.id);
+            totalDeleted++;
+
+            db.prepare(`
+              INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+              VALUES (?, ?, ?)
+            `).run(
+              dup.parent_cte_id,
+              "RESOLUÇÃO AUTO DUPLICADO",
+              `O CT-e complementar nº ${target.cte} (ID: ${target.id}) foi removido automaticamente por ser uma duplicidade do CT-e complementar ativo nº ${keep.cte}.`
+            );
+          }
+
+          details.push({
+            parent_id: dup.parent_cte_id,
+            kept: keep.cte,
+            deleted: toDelete.map(t => t.cte)
+          });
+        }
+      }
+
+      res.json({ success: true, totalDeleted, details });
+    } catch (err: any) {
+      console.error("Erro na auto-resolução de complementares:", err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   app.get("/api/viagens", (req, res) => {
     const viagens = db
       .prepare(
@@ -676,6 +877,203 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       )
       .all();
     res.json(viagens);
+  });
+
+  app.post("/api/viagens/verificar-nfs", (req, res) => {
+    try {
+      const { items } = req.body;
+      if (!items || !Array.isArray(items)) {
+        return res.status(400).json({ error: "Itens inválidos." });
+      }
+
+      const conflicts = [];
+      const stmt = db.prepare(`
+        SELECT v.id, v.cte, v.created_at, v.data_nf, v.total, c.razao_social as cliente_nome, v.chave_cte, v.nota_fiscal
+        FROM viagens v
+        LEFT JOIN clientes c ON v.cliente_id = c.id
+        WHERE (v.nota_fiscal = ? AND v.nota_fiscal IS NOT NULL AND v.nota_fiscal != '')
+           OR (v.cte = ? AND v.cte IS NOT NULL AND v.cte != 0)
+           OR (v.chave_cte = ? AND v.chave_cte IS NOT NULL AND v.chave_cte != '')
+           OR (v.chave_cte = ? AND v.chave_cte IS NOT NULL AND v.chave_cte != '')
+      `);
+
+      for (const item of items) {
+        const nfVal = item.nota_fiscal || "";
+        const cteVal = parseInt(item.cte) || 0;
+        const chaveCteVal = item.chave_cte || "";
+        const refChCteVal = item.referenced_chave_cte || "";
+        const isSupplementary = !!item.is_supplementary;
+        
+        if (!nfVal && !refChCteVal && !cteVal && !chaveCteVal) continue;
+
+        const rows = stmt.all(nfVal, cteVal, chaveCteVal, refChCteVal) as any[];
+        if (rows && rows.length > 0) {
+          const previousCtes = rows.map(row => {
+            let formattedDate = row.created_at;
+            if (row.created_at) {
+              try {
+                const cleanStr = row.created_at.replace("T", " ").replace("Z", "");
+                const parts = cleanStr.split(" ");
+                const dateParts = parts[0].split("-");
+                if (dateParts.length === 3) {
+                  const year = dateParts[0];
+                  const month = dateParts[1];
+                  const day = dateParts[2];
+                  const time = parts[1] ? parts[1].substring(0, 5) : "00:00";
+                  formattedDate = `${day}/${month}/${year} às ${time}`;
+                }
+              } catch (e) {
+                // Ignore
+              }
+            }
+
+            const is_exact_key_match = !!(refChCteVal && row.chave_cte === refChCteVal);
+            const is_same_cte = !!(cteVal && row.cte === cteVal);
+            const is_same_nf = !!(nfVal && row.nota_fiscal === nfVal);
+            const is_same_key = !!(chaveCteVal && row.chave_cte === chaveCteVal);
+
+            return {
+              id: row.id,
+              cte: row.cte,
+              nota_fiscal: row.nota_fiscal,
+              chave_cte: row.chave_cte,
+              created_at_br: formattedDate,
+              total: row.total,
+              cliente_nome: row.cliente_nome,
+              is_exact_key_match: is_exact_key_match,
+              is_same_cte: is_same_cte,
+              is_same_nf: is_same_nf,
+              is_same_key: is_same_key
+            };
+          });
+
+          const hasExactKeyMatch = previousCtes.some(p => p.is_exact_key_match);
+          const hasSameCte = previousCtes.some(p => p.is_same_cte);
+          const hasSameNf = previousCtes.some(p => p.is_same_nf);
+          const hasSameKey = previousCtes.some(p => p.is_same_key);
+
+          let existing_complement = null;
+          let parent_cte_id_found = null;
+
+          const exactKeyMatchRow = previousCtes.find(p => p.is_exact_key_match);
+          if (exactKeyMatchRow) {
+            parent_cte_id_found = exactKeyMatchRow.id;
+          } else {
+            const sameNfRow = previousCtes.find(p => p.is_same_nf);
+            if (sameNfRow) {
+              parent_cte_id_found = sameNfRow.id;
+            } else if (previousCtes.length > 0) {
+              parent_cte_id_found = previousCtes[0].id;
+            }
+          }
+
+          if (parent_cte_id_found) {
+            const existingComp = db.prepare(`
+              SELECT id, cte, created_at, total 
+              FROM viagens 
+              WHERE parent_cte_id = ? 
+              LIMIT 1
+            `).get(parent_cte_id_found) as any;
+
+            if (existingComp) {
+              let formattedCompDate = existingComp.created_at;
+              if (existingComp.created_at) {
+                try {
+                  const cleanStr = existingComp.created_at.replace("T", " ").replace("Z", "");
+                  const parts = cleanStr.split(" ");
+                  const dateParts = parts[0].split("-");
+                  if (dateParts.length === 3) {
+                    const year = dateParts[0];
+                    const month = dateParts[1];
+                    const day = dateParts[2];
+                    const time = parts[1] ? parts[1].substring(0, 5) : "00:00";
+                    formattedCompDate = `${day}/${month}/${year} às ${time}`;
+                  }
+                } catch (e) {}
+              }
+
+              existing_complement = {
+                id: existingComp.id,
+                cte: existingComp.cte,
+                created_at_br: formattedCompDate,
+                total: existingComp.total
+              };
+            }
+          }
+
+          if (isSupplementary || hasExactKeyMatch || existing_complement) {
+            conflicts.push({
+              nota_fiscal: item.nota_fiscal,
+              novo_cte: item.cte,
+              chave_cte: item.chave_cte,
+              referenced_chave_cte: item.referenced_chave_cte,
+              is_supplementary: isSupplementary,
+              has_exact_key_match: hasExactKeyMatch,
+              has_same_cte: hasSameCte,
+              has_same_nf: hasSameNf,
+              has_same_key: hasSameKey,
+              existing_complement,
+              previousCtes
+            });
+          }
+        }
+      }
+
+      res.json({ conflitos: conflicts });
+    } catch (error: any) {
+      console.error(error);
+      res.status(500).json({ error: error.message || "Erro ao verificar Notas Fiscais." });
+    }
+  });
+
+  app.post("/api/viagens/verificar-ctes", (req, res) => {
+    try {
+      const { ctes } = req.body;
+      if (!ctes || !Array.isArray(ctes)) {
+        return res.status(400).json({ error: "CT-es inválidos." });
+      }
+
+      const results = [];
+      const stmt = db.prepare(`
+        SELECT v.id, v.cte, v.created_at, v.data_nf, v.total, c.razao_social as cliente_nome 
+        FROM viagens v
+        LEFT JOIN clientes c ON v.cliente_id = c.id
+        WHERE v.cte = ?
+      `);
+
+      for (const cte of ctes) {
+        if (!cte) continue;
+        const row = stmt.get(cte) as any;
+        if (row) {
+          let formattedCreatedAt = row.created_at;
+          if (row.created_at) {
+            try {
+              const cleanStr = row.created_at.replace("T", " ").replace("Z", "");
+              const parts = cleanStr.split(" ");
+              const dateParts = parts[0].split("-");
+              if (dateParts.length === 3) {
+                const year = dateParts[0];
+                const month = dateParts[1];
+                const day = dateParts[2];
+                const time = parts[1] ? parts[1].substring(0, 5) : "00:00";
+                formattedCreatedAt = `${day}/${month}/${year} às ${time}`;
+              }
+            } catch (err) {
+              // use default
+            }
+          }
+          results.push({
+            ...row,
+            created_at_br: formattedCreatedAt
+          });
+        }
+      }
+
+      res.json({ duplicados: results });
+    } catch (error: any) {
+      console.error(error);
+      res.status(500).json({ error: error.message || "Erro ao verificar CT-es." });
+    }
   });
 
   app.post("/api/viagens/importar-xml", (req, res) => {
@@ -702,12 +1100,12 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
 
       const insertViagem = db.prepare(`
         INSERT INTO viagens (
-          data_nf, nota_fiscal, cte, total, frete, 
+          data_nf, nota_fiscal, cte, chave_cte, parent_cte_id, total, frete, 
           motorista_id, cliente_id, vencimento, status, placas_carretas,
           coleta, destino, produto, cm,
           quantidade, tarifa_m3, icms, percentual_icms,
-          data_emissao_cte, data_recebimento
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          data_emissao_cte, data_recebimento, observacoes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const transaction = db.transaction((viagensItems) => {
@@ -754,15 +1152,15 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 `);
                 const result = insertCliente.run(
-                  item.cliente.razao_social || "Desconhecido",
-                  item.cliente.cnpj,
-                  item.nova_regra_tipo || 'DIAS',
-                  item.nova_regra_dias || null,
-                  item.nova_regra_quinzena_dia_15 || null,
-                  item.nova_regra_quinzena_dia_31 || null,
-                  item.nova_regra_personalizado_inicio || null,
-                  item.nova_regra_personalizado_fim || null,
-                  item.nova_regra_personalizado_vencimento || null
+                   item.cliente.razao_social || "Desconhecido",
+                   item.cliente.cnpj,
+                   item.nova_regra_tipo || 'DIAS',
+                   item.nova_regra_dias || null,
+                   item.nova_regra_quinzena_dia_15 || null,
+                   item.nova_regra_quinzena_dia_31 || null,
+                   item.nova_regra_personalizado_inicio || null,
+                   item.nova_regra_personalizado_fim || null,
+                   item.nova_regra_personalizado_vencimento || null
                 );
                 cliente_id = result.lastInsertRowid;
               }
@@ -791,10 +1189,38 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
             const data_emissao_cte = item.data_emissao_cte || null;
             const data_recebimento = calcularRecebimentoForCliente(db, data_emissao_cte, cliente_id);
 
-            insertViagem.run(
+            // Delete old CT-e if option 3 (substituto) was selected
+            let xmlComplementosToTransfer: { id: number; cte: number }[] = [];
+            if (item.is_complemento && item.parent_cte_id && item.substitute_id) {
+              // Option 2: substituting a complementar -> Delete ALL pre-existing complementars to guarantee exactly ONE
+              try {
+                db.prepare("DELETE FROM viagens WHERE parent_cte_id = ?").run(item.parent_cte_id);
+              } catch (err) {
+                console.error("Erro ao deletar complementares existentes para o parent no XML import:", err);
+              }
+            } else if (item.substitute_id) {
+              try {
+                xmlComplementosToTransfer = db.prepare("SELECT id, cte FROM viagens WHERE parent_cte_id = ?").all(item.substitute_id) as { id: number; cte: number }[];
+              } catch (err) {
+                console.error("Erro ao achar complementares associados para transferir no XML import:", err);
+              }
+              db.prepare("DELETE FROM viagens WHERE id = ?").run(item.substitute_id);
+            }
+
+            const parent_cte_id = item.is_complemento ? (item.parent_cte_id || null) : null;
+            let observacoes = item.observacoes || null;
+            if (item.is_complemento && item.parent_cte_id) {
+              observacoes = observacoes 
+                ? `COMPLEMENTO DO CT-E\n${observacoes}`
+                : `COMPLEMENTO DO CT-E`;
+            }
+
+            const runResult = insertViagem.run(
               item.data_nf || null,
               item.nota_fiscal || null,
               item.cte || null,
+              item.chave_cte || null,
+              parent_cte_id,
               item.total || 0,
               item.frete || 0,
               motorista_id,
@@ -810,8 +1236,73 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
               item.icms || 0,
               item.percentual_icms || 0,
               data_emissao_cte,
-              data_recebimento
+              data_recebimento,
+              observacoes
             );
+
+            const newViagemId = runResult.lastInsertRowid;
+
+            // Transfer any complementos from the old/substituted CT-e to this new one
+            if (item.substitute_id && xmlComplementosToTransfer.length > 0) {
+              try {
+                const updateStmt = db.prepare("UPDATE viagens SET parent_cte_id = ? WHERE id = ?");
+                for (const comp of xmlComplementosToTransfer) {
+                  updateStmt.run(newViagemId, comp.id);
+                  db.prepare(`
+                    INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+                    VALUES (?, ?, ?)
+                  `).run(
+                    comp.id,
+                    "RE-VÍNCULO DE COMPLEMENTAR",
+                    `Este complemento foi re-vinculado ao novo CT-e nº ${item.cte} (ID: ${newViagemId}) substituindo o antigo original (ID original anterior: ${item.substitute_id}).`
+                  );
+                }
+                
+                db.prepare(`
+                  INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+                  VALUES (?, ?, ?)
+                `).run(
+                  newViagemId,
+                  "COMPLEMENTARES HERDADOS",
+                  `Este novo registro herdou os seguintes CT-es complementares do registro substituído: ${xmlComplementosToTransfer.map(c => `CT-e #${c.cte}`).join(", ")}.`
+                );
+              } catch (err) {
+                console.error("Erro ao transferir complementares no XML import:", err);
+              }
+            }
+
+            // Save history logs
+            if (item.substitute_id) {
+              db.prepare(`
+                INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+                VALUES (?, ?, ?)
+              `).run(
+                newViagemId, 
+                "SUBSTITUIÇÃO DE CT-E", 
+                `Este registro substituiu o CT-e anterior nº ${item.cte} (ID anterior: ${item.substitute_id}) que havia sido cadastrado originalmente.`
+              );
+            } else if (item.is_complemento && item.parent_cte_id) {
+              db.prepare(`
+                INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+                VALUES (?, ?, ?)
+              `).run(
+                newViagemId, 
+                "REGISTRO DE COMPLEMENTO", 
+                `Criado como lançamento de pagamento parcial complementar do CT-e original #${item.cte} (ID original: ${item.parent_cte_id}).`
+              );
+              try {
+                db.prepare(`
+                  INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+                  VALUES (?, ?, ?)
+                `).run(
+                  item.parent_cte_id, 
+                  "COMPLEMENTO VINCULADO", 
+                  `Novo pagamento parcial complementar registrado com sucesso (ID do Complemento: ${newViagemId}).`
+                );
+              } catch (e) {
+                // Ignore if original is deleted
+              }
+            }
           }
         } catch (e: any) {
           throw new Error(`Erro no CT-e ${currentCte}: ${e.message}`);
@@ -862,14 +1353,39 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       const data_emissao_cte = data.data_emissao_cte || null;
       const data_recebimento = calcularRecebimentoForCliente(db, data_emissao_cte, data.cliente_id);
 
+      let manualComplementosToTransfer: { id: number; cte: number }[] = [];
+      if (data.is_complemento && data.parent_cte_id && data.substitute_id) {
+        // Option 2: substituting a complementar -> Delete ALL pre-existing complementars to guarantee exactly ONE
+        try {
+          db.prepare("DELETE FROM viagens WHERE parent_cte_id = ?").run(data.parent_cte_id);
+        } catch (err) {
+          console.error("Erro ao deletar complementares existentes para o parent no manual save:", err);
+        }
+      } else if (data.substitute_id) {
+        try {
+          manualComplementosToTransfer = db.prepare("SELECT id, cte FROM viagens WHERE parent_cte_id = ?").all(data.substitute_id) as { id: number; cte: number }[];
+        } catch (err) {
+          console.error("Erro ao achar complementares associados para transferir no manual save:", err);
+        }
+        db.prepare("DELETE FROM viagens WHERE id = ?").run(data.substitute_id);
+      }
+
+      const parent_cte_id = data.is_complemento ? (data.parent_cte_id || null) : null;
+      let observacoes = data.observacoes || null;
+      if (data.is_complemento && data.parent_cte_id) {
+        observacoes = observacoes 
+          ? `COMPLEMENTO DO CT-E\n${observacoes}`
+          : `COMPLEMENTO DO CT-E`;
+      }
+
       const stmt = db.prepare(`
         INSERT INTO viagens (
-          data_nf, nota_fiscal, cte, status, motorista_id, cm, placas_carretas, 
+          data_nf, nota_fiscal, cte, chave_cte, parent_cte_id, status, motorista_id, cm, placas_carretas, 
           cliente_id, coleta, destino, produto, quantidade, tarifa_m3, 
           frete, icms, total, percentual_icms, filial, vencimento, observacoes,
           data_emissao_cte, data_recebimento
         ) VALUES (
-          @data_nf, @nota_fiscal, @cte, @status, @motorista_id, @cm, @placas_carretas,
+          @data_nf, @nota_fiscal, @cte, @chave_cte, @parent_cte_id, @status, @motorista_id, @cm, @placas_carretas,
           @cliente_id, @coleta, @destino, @produto, @quantidade, @tarifa_m3,
           @frete, @icms, @total, @percentual_icms, @filial, @vencimento, @observacoes,
           @data_emissao_cte, @data_recebimento
@@ -880,6 +1396,8 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         data_nf: data.data_nf || null,
         nota_fiscal: data.nota_fiscal || null,
         cte: data.cte || null,
+        chave_cte: data.chave_cte || null,
+        parent_cte_id: parent_cte_id,
         status: data.status || "PENDENTE",
         motorista_id: motorista_id,
         cm: data.cm || null,
@@ -896,11 +1414,76 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         percentual_icms: data.percentual_icms || null,
         filial: data.filial || null,
         vencimento: data.vencimento || null,
-        observacoes: data.observacoes || null,
+        observacoes: observacoes,
         data_emissao_cte: data_emissao_cte,
         data_recebimento: data_recebimento,
       });
-      res.json({ id: info.lastInsertRowid });
+
+      const newViagemId = info.lastInsertRowid;
+
+      // Transfer any complementos from the old/substituted CT-e to this new one
+      if (data.substitute_id && manualComplementosToTransfer.length > 0) {
+        try {
+          const updateStmt = db.prepare("UPDATE viagens SET parent_cte_id = ? WHERE id = ?");
+          for (const comp of manualComplementosToTransfer) {
+            updateStmt.run(newViagemId, comp.id);
+            db.prepare(`
+              INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+              VALUES (?, ?, ?)
+            `).run(
+              comp.id,
+              "RE-VÍNCULO DE COMPLEMENTAR",
+              `Este complemento foi re-vinculado ao novo CT-e nº ${data.cte} (ID: ${newViagemId}) substituindo o antigo original (ID original anterior: ${data.substitute_id}).`
+            );
+          }
+          
+          db.prepare(`
+            INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+            VALUES (?, ?, ?)
+          `).run(
+            newViagemId,
+            "COMPLEMENTARES HERDADOS",
+            `Este novo registro herdou os seguintes CT-es complementares do registro substituído: ${manualComplementosToTransfer.map(c => `CT-e #${c.cte}`).join(", ")}.`
+          );
+        } catch (err) {
+          console.error("Erro ao transferir complementares no manual save:", err);
+        }
+      }
+
+      // History logs
+      if (data.substitute_id) {
+        db.prepare(`
+          INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+          VALUES (?, ?, ?)
+        `).run(
+          newViagemId, 
+          "SUBSTITUIÇÃO DE CT-E", 
+          `Este registro substituiu o CT-e anterior nº ${data.cte} (ID anterior: ${data.substitute_id}) que havia sido cadastrado originalmente.`
+        );
+      } else if (data.is_complemento && data.parent_cte_id) {
+        db.prepare(`
+          INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+          VALUES (?, ?, ?)
+        `).run(
+          newViagemId, 
+          "REGISTRO DE COMPLEMENTO", 
+          `Criado como lançamento de pagamento parcial complementar do CT-e original #${data.cte} (ID original: ${data.parent_cte_id}).`
+        );
+        try {
+          db.prepare(`
+            INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
+            VALUES (?, ?, ?)
+          `).run(
+            data.parent_cte_id, 
+            "COMPLEMENTO VINCULADO", 
+            `Novo pagamento parcial complementar registrado com sucesso (ID do Complemento: ${newViagemId}).`
+          );
+        } catch (e) {
+          // Ignore
+        }
+      }
+
+      res.json({ id: newViagemId });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -965,11 +1548,13 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         .get(id);
 
       const data_emissao_cte = data.data_emissao_cte || null;
-      const data_recebimento = calcularRecebimentoForCliente(db, data_emissao_cte, data.cliente_id);
+      const data_recebimento = data.data_recebimento !== undefined && data.data_recebimento !== null && data.data_recebimento !== ""
+        ? data.data_recebimento 
+        : calcularRecebimentoForCliente(db, data_emissao_cte, data.cliente_id);
 
       const stmt = db.prepare(`
         UPDATE viagens SET
-          data_nf = @data_nf, nota_fiscal = @nota_fiscal, cte = @cte, status = @status,
+          data_nf = @data_nf, nota_fiscal = @nota_fiscal, cte = @cte, chave_cte = @chave_cte, status = @status,
           motorista_id = @motorista_id, cm = @cm, placas_carretas = @placas_carretas,
           cliente_id = @cliente_id, coleta = @coleta, destino = @destino, produto = @produto,
           quantidade = @quantidade, tarifa_m3 = @tarifa_m3, frete = @frete, icms = @icms,
@@ -977,6 +1562,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
           observacoes = @observacoes,
           data_emissao_cte = @data_emissao_cte,
           data_recebimento = @data_recebimento,
+          data_pagamento = @data_pagamento,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = @id
       `);
@@ -986,6 +1572,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         data_nf: data.data_nf || null,
         nota_fiscal: data.nota_fiscal || null,
         cte: data.cte || null,
+        chave_cte: data.chave_cte || (currentViagem ? (currentViagem as any).chave_cte : null),
         status: data.status || "PENDENTE",
         motorista_id: motorista_id,
         cm: data.cm || null,
@@ -1005,6 +1592,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         observacoes: data.observacoes || null,
         data_emissao_cte: data_emissao_cte,
         data_recebimento: data_recebimento,
+        data_pagamento: data.data_pagamento !== undefined ? data.data_pagamento : (currentViagem ? (currentViagem as any).data_pagamento : null),
       });
 
       if (info.changes > 0) {
@@ -1237,10 +1825,12 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
   app.put("/api/viagens/:id/pago", (req, res) => {
     try {
       const id = req.params.id;
+      const { data_pagamento } = req.body;
+      const finalDate = data_pagamento || new Date().toISOString().split("T")[0];
       const stmt = db.prepare(
-        `UPDATE viagens SET status = 'PAGO', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        `UPDATE viagens SET status = 'PAGO', data_pagamento = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
       );
-      const info = stmt.run(id);
+      const info = stmt.run(finalDate, id);
       res.json({ success: true, changes: info.changes });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -1285,6 +1875,101 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       };
       
       stmtHist.run(id, logMsg, JSON.stringify({ antes: currentViagem, depois }));
+
+      res.json({ success: true, changes: info.changes });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/viagens/:id/retido", (req, res) => {
+    try {
+      const id = req.params.id;
+      const { motivo } = req.body;
+      if (!motivo) {
+        return res.status(400).json({ error: "O motivo da retenção (infração do motorista) é obrigatório." });
+      }
+
+      const currentViagem = db.prepare("SELECT * FROM viagens WHERE id = ?").get(id) as any;
+      if (!currentViagem) {
+        return res.status(404).json({ error: "Fatura não encontrada." });
+      }
+
+      // Use ONLY the text written for retention as requested by the user
+      const newObservacoes = `[RETENÇÃO POR INFRAÇÃO]: ${motivo}`;
+
+      const stmt = db.prepare(
+        `UPDATE viagens SET status = 'RETIDO', data_pagamento = NULL, observacoes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+      );
+      const info = stmt.run(newObservacoes, id);
+
+      // Save to history
+      const logMsg = `Fatura marcada como RETIDA. Infração do Motorista: ${motivo}`;
+      const stmtHist = db.prepare(
+        `INSERT INTO viagem_historico (viagem_id, motivo, detalhes) VALUES (?, ?, ?)`
+      );
+      const depois = {
+        status: "RETIDO",
+        observacoes: newObservacoes,
+        data_pagamento: null
+      };
+
+      stmtHist.run(id, logMsg, JSON.stringify({
+        antes: { status: currentViagem.status, observacoes: currentViagem.observacoes, data_pagamento: currentViagem.data_pagamento },
+        depois
+      }));
+
+      res.json({ success: true, changes: info.changes });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/viagens/:id/reabrir", (req, res) => {
+    try {
+      const id = req.params.id;
+      const { username, password } = req.body;
+      if (!username || !password) {
+        return res.status(400).json({ error: "Usuário e senha são obrigatórios para a reabertura." });
+      }
+
+      // Check user password
+      const user = db.prepare("SELECT * FROM usuarios_sistema WHERE LOWER(username) = LOWER(?) AND ativo = 1").get(username.trim()) as any;
+      if (!user) {
+        return res.status(401).json({ error: "Usuário não encontrado ou inativo." });
+      }
+
+      if (user.senha !== password) {
+        return res.status(401).json({ error: "Senha incorreta." });
+      }
+
+      // Obtain current viagem (invoice) to transition
+      const currentViagem = db.prepare("SELECT * FROM viagens WHERE id = ?").get(id) as any;
+      if (!currentViagem) {
+        return res.status(404).json({ error: "Fatura não encontrada." });
+      }
+
+      if (currentViagem.status !== "PAGO" && currentViagem.status !== "RETIDO") {
+        return res.status(400).json({ error: "Esta fatura não está em um status de encerramento (PAGO ou RETIDO)." });
+      }
+
+      // Update invoice as PENDENTE and clear payment date
+      const stmt = db.prepare(
+        `UPDATE viagens SET status = 'PENDENTE', data_pagamento = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+      );
+      const info = stmt.run(id);
+
+      // Save to history
+      const logMsg = `Fatura reaberta pelo usuário ${user.nome || username}`;
+      const stmtHist = db.prepare(
+        `INSERT INTO viagem_historico (viagem_id, motivo, detalhes) VALUES (?, ?, ?)`
+      );
+      const depois = {
+        status: "PENDENTE",
+        data_pagamento: null
+      };
+
+      stmtHist.run(id, logMsg, JSON.stringify({ antes: { status: currentViagem.status, data_pagamento: currentViagem.data_pagamento }, depois }));
 
       res.json({ success: true, changes: info.changes });
     } catch (err: any) {
@@ -1383,6 +2068,91 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
   app.delete("/api/motoristas/:id", (req, res) => {
     try {
       db.prepare("UPDATE motoristas SET ativo = 0 WHERE id = ?").run(req.params.id);
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Endpoints para Infrações e Motoristas com Viagens
+  app.get("/api/motoristas/ativos-viagens", (req, res) => {
+    try {
+      const motoristas = db
+        .prepare(`
+          SELECT DISTINCT m.id, m.nome, m.cm, m.placas_carretas, m.ativo
+          FROM motoristas m
+          INNER JOIN viagens v ON m.id = v.motorista_id
+          WHERE m.ativo = 1
+          ORDER BY m.nome
+        `)
+        .all();
+      res.json(motoristas);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.get("/api/infracoes", (req, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM infracoes ORDER BY id DESC").all();
+      res.json(rows);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/infracoes", (req, res) => {
+    try {
+      const { motorista_id, motorista_nome, cm, placas_carretas, valor, data_infracao, observacao, pdf_url, pdf_drive_id } = req.body;
+      const stmt = db.prepare(`
+        INSERT INTO infracoes (motorista_id, motorista_nome, cm, placas_carretas, valor, data_infracao, observacao, pdf_url, pdf_drive_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const info = stmt.run(
+        motorista_id || null,
+        motorista_nome,
+        cm || null,
+        placas_carretas || null,
+        valor || 0,
+        data_infracao || null,
+        observacao || null,
+        pdf_url || null,
+        pdf_drive_id || null
+      );
+      res.json({ id: info.lastInsertRowid, ...req.body });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.put("/api/infracoes/:id", (req, res) => {
+    try {
+      const { motorista_id, motorista_nome, cm, placas_carretas, valor, data_infracao, observacao, pdf_url, pdf_drive_id } = req.body;
+      db.prepare(`
+        UPDATE infracoes 
+        SET motorista_id = ?, motorista_nome = ?, cm = ?, placas_carretas = ?, valor = ?, data_infracao = ?, observacao = ?, pdf_url = ?, pdf_drive_id = ? 
+        WHERE id = ?
+      `).run(
+        motorista_id || null,
+        motorista_nome,
+        cm || null,
+        placas_carretas || null,
+        valor || 0,
+        data_infracao || null,
+        observacao || null,
+        pdf_url || null,
+        pdf_drive_id || null,
+        req.params.id
+      );
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.delete("/api/infracoes/:id", (req, res) => {
+    try {
+      db.prepare("DELETE FROM infracoes WHERE id = ?").run(req.params.id);
       res.json({ success: true });
     } catch (e: any) {
       res.status(500).json({ error: e.message });
@@ -1658,6 +2428,8 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       let viagemHistoricoArgs: any[] = [];
       let historicoStatusQuery = "SELECT * FROM historico_status";
       let historicoStatusArgs: any[] = [];
+      let infracoesQuery = "SELECT * FROM infracoes";
+      let infracoesArgs: any[] = [];
 
       if (startDate && endDate) {
         viagensQuery += " WHERE data_nf >= ? AND data_nf <= ?";
@@ -1674,6 +2446,9 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
 
         historicoStatusQuery += " WHERE DATE(data_alteracao) >= ? AND DATE(data_alteracao) <= ?";
         historicoStatusArgs = [startDate, endDate];
+
+        infracoesQuery += " WHERE DATE(data_infracao) >= ? AND DATE(data_infracao) <= ?";
+        infracoesArgs = [startDate, endDate];
       }
 
       const backup = {
@@ -1687,6 +2462,11 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         faturas_receber: db.prepare(faturasQuery).all(...faturasArgs),
         viagem_historico: db.prepare(viagemHistoricoQuery).all(...viagemHistoricoArgs),
         historico_status: db.prepare(historicoStatusQuery).all(...historicoStatusArgs),
+        infracoes: db.prepare(infracoesQuery).all(...infracoesArgs),
+        usuarios_sistema: db.prepare("SELECT * FROM usuarios_sistema").all(),
+        configuracao_relatorios_email: db.prepare("SELECT * FROM configuracao_relatorios_email").all(),
+        destinatarios_relatorios_email: db.prepare("SELECT * FROM destinatarios_relatorios_email").all(),
+        relatorios_enviados_log: db.prepare("SELECT * FROM relatorios_enviados_log").all(),
       };
       res.json(backup);
     } catch (err: any) {
@@ -1715,45 +2495,52 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
           "tarifas_br",
           "faturas_receber",
           "viagem_historico",
-          "historico_status"
+          "historico_status",
+          "infracoes",
+          "usuarios_sistema",
+          "configuracao_relatorios_email",
+          "destinatarios_relatorios_email",
+          "relatorios_enviados_log"
         ];
 
-        // 1. Clear existing tables
-        for (const table of tables) {
-          db.prepare(`DELETE FROM ${table}`).run();
-          try {
-            db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run(table);
-          } catch (e) {}
-        }
-
-        // 2. Insert new data
+        // 1. Clear & insert only tables that are actually provided in this backup file
+        // To ensure backward compatibility with older spreadsheet backups!
         const insertRows = (tableName: string, rows: any[]) => {
           if (!rows || rows.length === 0) return;
-          const firstRow = rows[0];
-          const keys = Object.keys(firstRow);
-          const cols = keys.join(', ');
-          const placeholders = keys.map(k => `@${k}`).join(', ');
-          const stmt = db.prepare(`INSERT INTO ${tableName} (${cols}) VALUES (${placeholders})`);
+
+          // Obtain columns directly from database layout to be resilient against empty/sparse rows
+          const tableInfo = db.prepare(`PRAGMA table_info(${tableName})`).all() as { name: string }[];
+          const validColumns = tableInfo.map(col => col.name);
+
+          if (validColumns.length === 0) return;
+
+          const cols = validColumns.join(', ');
+          const placeholders = validColumns.map(k => `@${k}`).join(', ');
+          const stmt = db.prepare(`INSERT OR REPLACE INTO ${tableName} (${cols}) VALUES (${placeholders})`);
           
           for (const row of rows) {
             const bindData: any = {};
-            for (const key of keys) {
-              bindData[key] = row[key] !== undefined && row[key] !== null ? row[key] : null;
+            for (const col of validColumns) {
+              const val = row[col];
+              bindData[col] = (val !== undefined && val !== null && val !== "") ? val : null;
             }
             stmt.run(bindData);
           }
         };
 
-        if (backupData.viagens) insertRows("viagens", backupData.viagens);
-        if (backupData.viagens_excluidas) insertRows("viagens_excluidas", backupData.viagens_excluidas);
-        if (backupData.produtos) insertRows("produtos", backupData.produtos);
-        if (backupData.motoristas) insertRows("motoristas", backupData.motoristas);
-        if (backupData.clientes) insertRows("clientes", backupData.clientes);
-        if (backupData.contatos_cliente) insertRows("contatos_cliente", backupData.contatos_cliente);
-        if (backupData.tarifas_br) insertRows("tarifas_br", backupData.tarifas_br);
-        if (backupData.faturas_receber) insertRows("faturas_receber", backupData.faturas_receber);
-        if (backupData.viagem_historico) insertRows("viagem_historico", backupData.viagem_historico);
-        if (backupData.historico_status) insertRows("historico_status", backupData.historico_status);
+        for (const table of tables) {
+          const rowsToInsert = backupData[table];
+          if (rowsToInsert !== undefined) {
+            // First wipe current records in this database table
+            db.prepare(`DELETE FROM ${table}`).run();
+            try {
+              db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run(table);
+            } catch (e) {}
+
+            // Populate table with rows from copy of database
+            insertRows(table, rowsToInsert);
+          }
+        }
 
         db.prepare("PRAGMA foreign_keys = ON").run();
       })();
@@ -1803,15 +2590,24 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     }
 
     try {
-      const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        auth: { user, pass },
-        tls: {
-          rejectUnauthorized: false
-        }
-      });
+      const isGmail = host.toLowerCase().includes("gmail.com") || user.toLowerCase().endsWith("@gmail.com");
+      
+      const transporter = nodemailer.createTransport(
+        isGmail 
+          ? {
+              service: "gmail",
+              auth: { user, pass }
+            }
+          : {
+              host,
+              port,
+              secure: port === 465,
+              auth: { user, pass },
+              tls: {
+                rejectUnauthorized: false
+              }
+            }
+      );
 
       const fromField = (fromEmail.includes("<") && fromEmail.includes(">")) 
         ? fromEmail 
@@ -1836,12 +2632,14 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     } catch (error: any) {
       console.error("[SMTP Error] Failed to send email:", error);
       const errMsg = error.message || "";
-      if (errMsg.includes("534-5.7.9") || errMsg.includes("Application-specific password") || errMsg.includes("534")) {
+      const debugInfo = `\n[Métricas de Diagnóstico: Host='${host}' | Port=${port} | Usuário='${user}' (len: ${user?.length ?? 0}) | Senha=comprimento ${pass?.length ?? 0} (começa com '${pass ? pass[0] : ""}' e termina com '${pass ? pass[pass.length - 1] : ""}')]`;
+      
+      if (errMsg.includes("534-5.7.9") || errMsg.includes("Application-specific password") || errMsg.includes("534") || errMsg.includes("535")) {
         throw new Error(
-          "Erro de Autenticação (Gmail 2FA): O Gmail exige uma 'Senha de App' (de 16 dígitos) ao invés da sua senha normal para envio de e-mails via SMTP. Para configurar: 1. Ative a Verificação em Duas Etapas na sua Conta Google; 2. Acesse a barra de busca da Conta Google e pesquise por 'Senhas de app'; 3. Crie uma senha de app para 'E-mail' ou 'Outro' e use o código gerado de 16 letras (sem espaços) no campo de Senha SMTP ou no seu arquivo .env."
+          `Erro de Autenticação (Gmail SMTP): O Gmail rejeitou as credenciais inseridas no arquivo .env.\n${debugInfo}\n\nPara configurar corretamente:\n1. Ative a Verificação em Duas Etapas em sua Conta Google.\n2. Acesse a busca da Conta Google por 'Senhas de app'.\n3. Crie uma senha de app para 'E-mail' ou 'Outro' e use o código de 16 letras gerado (sem espaços) no seu arquivo .env no campo SMTP_PASS.`
         );
       }
-      throw new Error(error.message);
+      throw new Error(`${error.message}${debugInfo}`);
     }
   }
 
@@ -2293,24 +3091,19 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     }
   }
 
-  // Scheduler timer - checks once a minute for matches
+  // Scheduler timer - checks every 20 seconds for matches (guard prevents multiple sends)
   let lastSentDate1 = "";
   let lastSentDate2 = "";
 
   function getSaoPauloTime(date: Date) {
-    const parts = new Intl.DateTimeFormat("en-US", {
+    const timeStr = date.toLocaleTimeString("pt-BR", {
       timeZone: "America/Sao_Paulo",
-      hour: "numeric",
-      minute: "numeric",
       hour12: false
-    }).formatToParts(date);
-
-    const hourStr = parts.find(p => p.type === "hour")?.value || "0";
-    const minuteStr = parts.find(p => p.type === "minute")?.value || "0";
-
+    }); // e.g. "12:00:15"
+    const [hourStr, minuteStr] = timeStr.split(":");
     return {
-      hour: parseInt(hourStr, 10),
-      minute: parseInt(minuteStr, 10)
+      hour: parseInt(hourStr || "0", 10),
+      minute: parseInt(minuteStr || "0", 10)
     };
   }
 
@@ -2328,16 +3121,9 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     try {
       const now = new Date();
       
-      const dateParts = new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/Sao_Paulo",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
-      }).formatToParts(now);
-      const day = dateParts.find(p => p.type === "day")?.value || "01";
-      const month = dateParts.find(p => p.type === "month")?.value || "01";
-      const year = dateParts.find(p => p.type === "year")?.value || "2026";
-      const todayStr = `${day}/${month}/${year}`;
+      const todayStr = now.toLocaleDateString("pt-BR", {
+        timeZone: "America/Sao_Paulo"
+      }); // e.g. "01/06/2026"
       
       // Load current config
       const config = db.prepare("SELECT * FROM configuracao_relatorios_email LIMIT 1").get() as any;
@@ -2348,7 +3134,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       // Check if current hour-minute matches Send Time 1
       const target1 = parseTime(config.horario_envio_1);
       if (target1 && spTime.hour === target1.hour && spTime.minute === target1.minute && lastSentDate1 !== todayStr) {
-        console.log(`[Scheduler] Match Send Time 1 (${config.horario_envio_1}). Disbursing report emails...`);
+        console.log(`[Scheduler] Match Send Time 1 (${config.horario_envio_1}) at America/Sao_Paulo local time ${spTime.hour}:${String(spTime.minute).padStart(2, "0")}. Disbursing report emails...`);
         lastSentDate1 = todayStr;
         await sendScheduledReport();
       }
@@ -2356,14 +3142,14 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       // Check if current hour-minute matches Send Time 2
       const target2 = parseTime(config.horario_envio_2);
       if (target2 && spTime.hour === target2.hour && spTime.minute === target2.minute && lastSentDate2 !== todayStr) {
-        console.log(`[Scheduler] Match Send Time 2 (${config.horario_envio_2}). Disbursing report emails...`);
+        console.log(`[Scheduler] Match Send Time 2 (${config.horario_envio_2}) at America/Sao_Paulo local time ${spTime.hour}:${String(spTime.minute).padStart(2, "0")}. Disbursing report emails...`);
         lastSentDate2 = todayStr;
         await sendScheduledReport();
       }
     } catch (err: any) {
       console.error("[Scheduler Interval Check failure]", err);
     }
-  }, 60000); // once a minute
+  }, 20000); // Check every 20 seconds to be fully robust against event loop delays and timer drift. Guard prevents double sending.
 
   // API Endpoints for Email Reporting Setup
   app.get("/api/configuracao-email", (req, res) => {

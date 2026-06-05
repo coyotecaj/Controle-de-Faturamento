@@ -31,11 +31,22 @@ import {
 
 interface DashboardData {
   totalViagens: number;
+  totalViagensBruto?: number;
   freteTotal: number;
   faturasPendentesTotal: number;
+  faturasPendentesBruto?: number;
   faturamentoTotal: number;
+  faturamentoTotalBruto?: number;
   totalRecebido: number;
+  totalRecebidoBruto?: number;
   totalVencido: number;
+  totalVencidoBruto?: number;
+  totalRetido?: number;
+  totalRetidoBruto?: number;
+  totalAntecipado?: number;
+  totalAntecipadoBruto?: number;
+  totalComplementar?: number;
+  totalComplementarBruto?: number;
   previsaoRecebimentos?: { date: string; value: number; status: string }[];
   producaoMensal: { name: string; recebido: number; previsto: number }[];
   producaoSemanal: { name: string; recebido: number; previsto: number }[];
@@ -186,7 +197,7 @@ export function Dashboard() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 min-[1600px]:grid-cols-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 min-[1480px]:grid-cols-6 min-[1800px]:grid-cols-8">
         <DashboardCard
           title="Total de CT-e"
           value={data?.totalViagens || 0}
@@ -203,6 +214,10 @@ export function Dashboard() {
           icon={DollarSign}
           trend="+8%"
           color="indigo"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.faturamentoTotalBruto || 0)}
         />
         <DashboardCard
           title="Faturas Pendentes"
@@ -212,6 +227,10 @@ export function Dashboard() {
           }).format(data?.faturasPendentesTotal || 0)}
           icon={AlertCircle}
           color="orange"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.faturasPendentesBruto || 0)}
         />
         <DashboardCard
           title="Faturas Vencidas"
@@ -221,6 +240,10 @@ export function Dashboard() {
           }).format(data?.totalVencido || 0)}
           icon={AlertCircle}
           color="red"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalVencidoBruto || 0)}
         />
         <DashboardCard
           title="Total Recebido"
@@ -230,16 +253,49 @@ export function Dashboard() {
           }).format(data?.totalRecebido || 0)}
           icon={CheckCircle}
           color="emerald"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalRecebidoBruto || 0)}
         />
         <DashboardCard
-          title="Frete Bruto"
+          title="Valores Complementar"
           value={new Intl.NumberFormat("pt-BR", {
             style: "currency",
             currency: "BRL",
-          }).format(data?.freteTotal || 0)}
+          }).format(data?.totalComplementar || 0)}
           icon={TrendingUp}
-          trend="+4.5%"
+          color="emerald"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalComplementarBruto || 0)}
+        />
+        <DashboardCard
+          title="Total Retido"
+          value={new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalRetido || 0)}
+          icon={AlertCircle}
+          color="red"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalRetidoBruto || 0)}
+        />
+        <DashboardCard
+          title="Valor Antecipado"
+          value={new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalAntecipado || 0)}
+          icon={TrendingUp}
           color="indigo"
+          subValue={"Bruto (sem ICMS): " + new Intl.NumberFormat("pt-BR", {
+            style: "currency",
+            currency: "BRL",
+          }).format(data?.totalAntecipadoBruto || 0)}
         />
       </div>
 
@@ -913,12 +969,14 @@ function DashboardCard({
   icon: Icon,
   trend,
   color,
+  subValue,
 }: {
   title: string;
   value: string | number;
   icon: any;
   trend?: string;
   color: "indigo" | "green" | "orange" | "emerald" | "red";
+  subValue?: string;
 }) {
   const colors = {
     indigo: "bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400",
@@ -928,8 +986,20 @@ function DashboardCard({
     red: "bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400",
   };
 
+  // Dynamically calculate the font size based on the length of the string to avoid cutoff across resolutions
+  const getValueFontSizeClass = (val: string | number) => {
+    const str = String(val);
+    if (str.length > 14) {
+      return "text-sm min-[360px]:text-base sm:text-sm md:text-base lg:text-sm xl:text-base 2xl:text-sm min-[1480px]:text-xs min-[1700px]:text-sm min-[1850px]:text-base font-extrabold";
+    }
+    if (str.length > 10) {
+      return "text-base min-[360px]:text-lg sm:text-base md:text-base lg:text-base xl:text-lg 2xl:text-base min-[1480px]:text-sm min-[1700px]:text-base min-[1850px]:text-lg font-extrabold";
+    }
+    return "text-lg min-[360px]:text-xl sm:text-lg md:text-xl lg:text-lg xl:text-xl 2xl:text-lg min-[1480px]:text-base min-[1700px]:text-lg min-[1850px]:text-2xl font-extrabold";
+  };
+
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 md:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between min-w-0 min-h-[160px]">
+    <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 md:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between min-w-0 min-h-[160px] transition-all">
       <div className="flex items-start justify-between gap-2">
         <div
           className={`w-10 h-10 md:w-12 md:h-12 rounded-xl ${colors[color]} flex items-center justify-center shrink-0 transition-all`}
@@ -943,14 +1013,25 @@ function DashboardCard({
         )}
       </div>
       <div className="mt-4 flex flex-col gap-1 min-w-0">
-        <p className="text-[10px] md:text-xs font-bold text-slate-400 uppercase tracking-widest leading-snug truncate" title={title}>
+        <p 
+          className="text-[9px] min-[1700px]:text-[10px] font-bold text-slate-400 uppercase tracking-widest leading-snug whitespace-normal break-words" 
+          title={title}
+        >
           {title}
         </p>
         <p
-          className="text-base min-[360px]:text-lg sm:text-base md:text-lg lg:text-base xl:text-lg 2xl:text-base min-[1600px]:text-sm min-[1700px]:text-base min-[1850px]:text-xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100 break-all md:break-words whitespace-normal leading-tight select-all"
+          className={`${getValueFontSizeClass(value)} tracking-tight text-slate-900 dark:text-slate-100 break-words whitespace-normal leading-tight select-all`}
         >
           {value}
         </p>
+        {subValue && (
+          <p 
+            className="text-[10px] min-[1700px]:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 whitespace-normal break-words leading-relaxed" 
+            title={subValue}
+          >
+            {subValue}
+          </p>
+        )}
       </div>
     </div>
   );

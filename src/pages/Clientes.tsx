@@ -20,6 +20,7 @@ interface Cliente {
   quinzena_dia_31?: number;
   personalizado_inicio?: number;
   personalizado_fim?: number;
+  personalizado_vencimento?: number;
   pagamento_quinzenal?: number;
   contatos: Contato[];
 }
@@ -277,7 +278,7 @@ export function Clientes() {
                       Ativo
                     </span>
                   ) : (
-                    <span className="inline-flex items-center px-2 py-0.5 bg-slate-105 bg-slate-100 dark:bg-slate-800 text-slate-650 dark:text-slate-350 text-[10px] font-black rounded-lg uppercase tracking-wider shrink-0">
+                    <span className="inline-flex items-center px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-black rounded-lg uppercase tracking-wider shrink-0">
                       Inativo
                     </span>
                   )}

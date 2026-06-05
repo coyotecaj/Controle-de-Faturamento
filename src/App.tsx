@@ -14,6 +14,7 @@ import { Tarifas } from "./pages/Tarifas";
 import { Calendario } from "./pages/Calendario";
 import { Clientes } from "./pages/Clientes";
 import { Motoristas } from "./pages/Motoristas";
+import { Infracoes } from "./pages/Infracoes";
 import { Produtos } from "./pages/Produtos";
 import { NfDuplicadas } from "./pages/NfDuplicadas";
 import { Configuracoes } from "./pages/Configuracoes";
@@ -41,6 +42,7 @@ function MainAppContent() {
           <Route path="calendario" element={<Calendario />} />
           <Route path="clientes" element={<Clientes />} />
           <Route path="motoristas" element={<Motoristas />} />
+          <Route path="motoristas/infracoes" element={<Infracoes />} />
           <Route path="produtos" element={<Produtos />} />
           <Route path="tarifas" element={<Tarifas />} />
           <Route path="configuracoes" element={<Configuracoes />} />

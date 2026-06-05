@@ -20,6 +20,7 @@ import {
   Clock,
   CheckCircle2,
   AlertCircle,
+  Filter,
 } from "lucide-react";
 import { formatCurrency } from "../lib/utils";
 
@@ -33,6 +34,9 @@ interface CalendarioViagem {
   value: number;
   status: string;
   situacao: "Pago" | "Pendente" | "Atrasado";
+  data_pagamento?: string;
+  antecipado?: number;
+  data_antecipacao?: string;
 }
 
 export function Calendario() {
@@ -40,6 +44,9 @@ export function Calendario() {
   const [recebimentos, setRecebimentos] = useState<CalendarioViagem[]>([]);
   const [selectedDate, setSelectedDate] = useState<Date | null>(new Date());
   const [loading, setLoading] = useState(true);
+  const [viewMode, setViewMode] = useState<"vencimento" | "pagamento">("vencimento");
+  const [selectedClienteId, setSelectedClienteId] = useState<number | null>(null);
+  const [filterSituacao, setFilterSituacao] = useState<"TODOS" | "PAGO" | "PENDENTE" | "ATRASADA">("TODOS");
 
   useEffect(() => {
     fetch("/api/calendario")
@@ -71,12 +78,58 @@ export function Calendario() {
 
   const days = eachDayOfInterval({ start: startDate, end: endDate });
   const startDay = getDay(startDate);
+  const totalCellsNeeded = startDay + days.length > 35 ? 42 : 35;
+  const endEmptyCellsCount = totalCellsNeeded - (startDay + days.length);
+
+  // 1. Get unique clients from the received data to populate filter dropdown
+  const uniqueClientes = Array.from(
+    new Map(
+      recebimentos
+        .filter((r) => r.cliente_id && r.cliente_nome)
+        .map((r) => [r.cliente_id, r.cliente_nome])
+    ).entries()
+  ).map(([id, nome]) => ({ id, nome: nome as string }))
+   .sort((a, b) => a.nome.localeCompare(b.nome));
+
+  // 2. Filter and map recebimentos based on filters and viewMode
+  const processedRecebimentos = recebimentos
+    .map((item) => {
+      // If viewMode is payment OR situation filter is explicitly "PAGO"/Paid, place paid items on their actual payment date!
+      const usePaymentDate = viewMode === "pagamento" || (filterSituacao === "PAGO" && item.status === "PAGO");
+      return {
+        ...item,
+        calendarDate: usePaymentDate ? (item.data_pagamento || item.date) : item.date,
+      };
+    })
+    .filter((item) => {
+      // Filter by Client if selected
+      if (selectedClienteId !== null && item.cliente_id !== selectedClienteId) {
+        return false;
+      }
+
+      // Filter by Mode
+      if (viewMode === "pagamento") {
+        return item.status === "PAGO";
+      }
+
+      // Filter by Situation in Vencimento Mode
+      if (viewMode === "vencimento") {
+        if (filterSituacao === "PAGO" && item.status !== "PAGO") return false;
+        if (filterSituacao === "PENDENTE" && item.situacao !== "Pendente") return false;
+        if (filterSituacao === "ATRASADA" && item.situacao !== "Atrasado") return false;
+      }
+
+      return true;
+    });
 
   // Group by date string (YYYY-MM-DD)
-  const groupedRecebimentos = recebimentos.reduce(
+  const groupedRecebimentos = processedRecebimentos.reduce(
     (acc, current) => {
-      if (!acc[current.date]) acc[current.date] = [];
-      acc[current.date].push(current);
+      const dKey = current.calendarDate;
+      if (dKey) {
+        if (!acc[dKey]) acc[dKey] = [];
+        acc[dKey].push(current);
+      }
       return acc;
     },
     {} as Record<string, CalendarioViagem[]>,
@@ -102,7 +155,7 @@ export function Calendario() {
   };
 
   return (
-    <div className="flex flex-col lg:h-[calc(100vh-8rem)] min-h-0">
+    <div className="flex flex-col min-h-screen pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 shrink-0">
         <div>
           <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -139,9 +192,88 @@ export function Calendario() {
         </div>
       </div>
 
-      <div className="flex flex-col lg:flex-row bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden flex-1 min-h-0">
+      {/* Filtros de Calendário */}
+      <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0 transition-colors">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center gap-1">
+            <Filter className="w-3.5 h-3.5 text-indigo-500" />
+            Visualizar por:
+          </span>
+          
+          <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl border border-slate-200/50 dark:border-slate-700/50">
+            <button
+              onClick={() => {
+                setViewMode("vencimento");
+                setFilterSituacao("TODOS");
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold tracking-tight transition-all flex items-center gap-2 ${
+                viewMode === "vencimento"
+                  ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm border border-slate-200/50 dark:border-slate-700/50"
+                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
+              }`}
+            >
+              <CalendarIcon className={`w-3.5 h-3.5 ${viewMode === "vencimento" ? "text-indigo-500 animate-pulse" : ""}`} />
+              Dias Previstos (Vencimento)
+            </button>
+            <button
+              onClick={() => {
+                setViewMode("pagamento");
+                setFilterSituacao("PAGO");
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold tracking-tight transition-all flex items-center gap-2 ${
+                viewMode === "pagamento"
+                  ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm border border-slate-200/50 dark:border-slate-700/50"
+                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
+              }`}
+            >
+              <CheckCircle2 className={`w-3.5 h-3.5 ${viewMode === "pagamento" ? "text-emerald-500 animate-pulse" : ""}`} />
+              Dias Reais de Pagamento
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Cliente:
+            </span>
+            <select
+              value={selectedClienteId || ""}
+              onChange={(e) => setSelectedClienteId(e.target.value ? Number(e.target.value) : null)}
+              className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
+            >
+              <option value="">Todos os Clientes</option>
+              {uniqueClientes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nome}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {viewMode === "vencimento" && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Situação:
+              </span>
+              <select
+                value={filterSituacao}
+                onChange={(e) => setFilterSituacao(e.target.value as any)}
+                className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
+              >
+                <option value="TODOS">Todas</option>
+                <option value="PAGO">Pagas</option>
+                <option value="PENDENTE">Pendentes</option>
+                <option value="ATRASADA">Atrasadas</option>
+              </select>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-col lg:flex-row bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden min-h-[650px] lg:min-h-[750px]">
         {/* Calendar Grid */}
-        <div className="flex-1 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-700 min-h-[400px] lg:min-h-0">
+        <div className="flex-1 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-700 min-h-[450px] lg:min-h-[520px]">
           <div className="grid grid-cols-7 border-b border-slate-200 dark:border-slate-700 shrink-0">
             {["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map((day) => (
               <div
@@ -152,10 +284,10 @@ export function Calendario() {
               </div>
             ))}
           </div>
-          <div className="flex-1 grid grid-cols-7 grid-rows-5 lg:grid-rows-6">
+          <div className={`flex-1 grid grid-cols-7 ${totalCellsNeeded === 42 ? "grid-rows-6" : "grid-rows-5"}`}>
             {Array.from({ length: startDay }).map((_, i) => (
               <div
-                key={`empty-${i}`}
+                key={`empty-start-${i}`}
                 className="bg-slate-50/50 border-r border-b border-slate-100 dark:border-slate-700/50 last:border-r-0"
               />
             ))}
@@ -231,6 +363,13 @@ export function Calendario() {
                 </div>
               );
             })}
+
+            {Array.from({ length: endEmptyCellsCount }).map((_, i) => (
+              <div
+                key={`empty-end-${i}`}
+                className="bg-slate-50/50 border-r border-b border-slate-100 dark:border-slate-700/50 last:border-r-0"
+              />
+            ))}
           </div>
         </div>
 
@@ -257,7 +396,7 @@ export function Calendario() {
             )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-5">
+          <div className="flex-1 overflow-y-auto p-5 lg:max-h-[680px]">
             {loading ? (
               <div className="flex items-center justify-center h-full text-slate-400 text-sm font-medium">
                 Carregando...
@@ -296,11 +435,26 @@ export function Calendario() {
                           {formatCurrency(item.value)}
                         </div>
                       </div>
-                      <div
-                        className={`px-2 py-1 flex items-center gap-1.5 rounded-md border text-xs font-bold ${situacaoColors[item.situacao]}`}
-                      >
-                        {situacaoIcons[item.situacao]}
-                        {item.situacao}
+                      <div className="flex flex-col items-end gap-1">
+                        <div
+                          className={`px-2 py-1 flex items-center gap-1.5 rounded-md border text-xs font-bold ${situacaoColors[item.situacao]}`}
+                        >
+                          {situacaoIcons[item.situacao]}
+                          {item.situacao}
+                        </div>
+                        {item.status === "PAGO" && item.data_pagamento && (
+                          <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tracking-wide">
+                            {(() => {
+                              try {
+                                const d = new Date(item.data_pagamento + "T12:00:00");
+                                if (isNaN(d.getTime())) return "";
+                                return format(d, "dd/MM/yyyy");
+                              } catch (e) {
+                                return "";
+                              }
+                            })()}
+                          </span>
+                        )}
                       </div>
                     </div>
                     {item.cliente_nome && (
@@ -315,6 +469,22 @@ export function Calendario() {
                       <div className="bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-100 dark:border-slate-700/50 text-xs font-semibold text-slate-600 dark:text-slate-300 flex justify-between">
                         <span>CT-e</span>
                         <span>{item.cte}</span>
+                      </div>
+                    )}
+                    {item.antecipado === 1 && (
+                      <div className="bg-indigo-50 dark:bg-indigo-500/10 p-2 rounded-lg border border-indigo-100 dark:border-indigo-500/10 text-xs font-semibold text-indigo-700 dark:text-indigo-400 flex justify-between">
+                        <span>Antecipado</span>
+                        <span>
+                          {item.data_antecipacao ? (() => {
+                            try {
+                              const d = new Date(item.data_antecipacao + "T12:00:00");
+                              if (isNaN(d.getTime())) return "-";
+                              return format(d, "dd/MM/yyyy");
+                            } catch (e) {
+                              return "Sim";
+                            }
+                          })() : "Sim"}
+                        </span>
                       </div>
                     )}
                   </div>

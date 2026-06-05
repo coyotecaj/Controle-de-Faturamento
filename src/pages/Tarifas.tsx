@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { NumericFormat } from "react-number-format";
 import { 
   Search, 
   Filter, 
@@ -526,7 +527,7 @@ export function Tarifas() {
                                   </button>
                                   <button
                                     onClick={() => setTarifaToDelete(tarifa)}
-                                    className="inline-flex items-center p-2 rounded-xl text-slate-450 hover:text-red-650 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer"
+                                    className="inline-flex items-center p-2 rounded-xl text-slate-450 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer"
                                     title="Excluir Tarifa"
                                   >
                                     <Trash2 className="h-4 w-4" />
@@ -602,13 +603,13 @@ export function Tarifas() {
                           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
                             <button
                               onClick={() => openEditModal(tarifa)}
-                              className="inline-flex items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-505/25 px-4 py-2 text-xs font-black text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
+                                                             className="inline-flex items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 px-4 py-2 text-xs font-black text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
                             >
                               Editar
                             </button>
                             <button
                               onClick={() => setTarifaToDelete(tarifa)}
-                              className="inline-flex items-center justify-center rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/45 dark:hover:bg-red-950/90 px-4 py-2 text-xs font-bold text-red-650 dark:text-red-400 transition-colors cursor-pointer"
+                               className="inline-flex items-center justify-center rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/45 dark:hover:bg-red-950/90 px-4 py-2 text-xs font-bold text-red-600 dark:text-red-400 transition-colors cursor-pointer"
                             >
                               Excluir
                             </button>
@@ -757,14 +758,16 @@ export function Tarifas() {
                   <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-2">
                     Tarifa Base (R$/m³) <span className="text-red-500">*</span>
                   </label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0"
+                  <NumericFormat
                     required
-                    placeholder="Ex: 52.45"
+                    placeholder="Ex: 52,45"
                     value={formTarifa}
-                    onChange={(e) => setFormTarifa(e.target.value)}
+                    onValueChange={(values) => setFormTarifa(values.value)}
+                    thousandSeparator="."
+                    decimalSeparator=","
+                    decimalScale={4}
+                    fixedDecimalScale={false}
+                    allowNegative={false}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-705 p-3 text-sm font-semibold bg-white dark:bg-slate-900 border text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-indigo-550 focus:border-indigo-550 outline-none transition-shadow"
                   />
                 </div>
@@ -832,7 +835,7 @@ export function Tarifas() {
           <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-slate-100 dark:border-slate-800/50 animate-in zoom-in-95 duration-150">
             <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800/50 flex items-center justify-between bg-slate-50 dark:bg-slate-800/25">
               <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-500/10 flex items-center justify-center text-red-650 shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-500/10 flex items-center justify-center text-red-600 shrink-0">
                   <Trash2 className="h-5 w-5" />
                 </div>
                 <div>
@@ -853,7 +856,7 @@ export function Tarifas() {
             </div>
 
             <div className="p-6 space-y-4">
-              <p className="text-sm text-slate-650 dark:text-slate-400 font-medium leading-relaxed">
+              <p className="text-sm text-slate-600 dark:text-slate-400 font-medium leading-relaxed">
                 Você tem certeza que deseja deletar a tarifa para a rota do sistema?
               </p>
               <div className="p-4 bg-red-50 dark:bg-red-500/10 border border-red-500/10 rounded-2xl">
@@ -946,15 +949,18 @@ export function Tarifas() {
                     <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1.5">
                       Tarifa R$/m³ (Sem ICMS)
                     </label>
-                    <input
-                      type="number"
-                      step="0.001"
-                      placeholder="Ex: 50.45"
+                    <NumericFormat
+                      placeholder="Ex: 50,45"
                       value={simTarifa}
-                      onChange={(e) => {
-                        setSimTarifa(e.target.value);
+                      onValueChange={(values) => {
+                        setSimTarifa(values.value);
                         setSimSelectedRouteId("");
                       }}
+                      thousandSeparator="."
+                      decimalSeparator=","
+                      decimalScale={4}
+                      fixedDecimalScale={false}
+                      allowNegative={false}
                       className="w-full text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-705 p-3 bg-white dark:bg-slate-900 border text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-indigo-550 focus:border-indigo-550 outline-none transition-shadow"
                     />
                   </div>
@@ -1054,7 +1060,7 @@ export function Tarifas() {
                 </h4>
 
                 <div className="p-5 bg-indigo-900/5 dark:bg-indigo-400/5 rounded-2xl border border-indigo-200/40 space-y-3">
-                  <p className="text-xs font-bold uppercase tracking-widest text-indigo-650 dark:text-indigo-350">
+                  <p className="text-xs font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-350">
                     Resultado da Simulação
                   </p>
 
@@ -1110,7 +1116,7 @@ export function Tarifas() {
             <div className="px-6 py-4 bg-slate-50 dark:bg-slate-850 border-t border-slate-100 dark:border-slate-850 flex justify-end">
               <button
                 onClick={() => setIsIcmsModalOpen(false)}
-                className="rounded-xl px-5 py-2.5 text-sm font-bold text-white bg-indigo-650 hover:bg-indigo-700 shadow-sm transition-colors border-0 cursor-pointer"
+                className="rounded-xl px-5 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition-colors border-0 cursor-pointer"
               >
                 Concluir Simulação
               </button>

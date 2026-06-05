@@ -13,7 +13,7 @@ const firebaseApp = initializeApp(firebaseConfig);
 // Set Firestore log level to 'error' to avoid verbose connection/stream warning messages
 setLogLevel("error");
 
-const firestoreDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+const firestoreDb = getFirestore(firebaseApp, (firebaseConfig as any).firestoreDatabaseId);
 
 // Enable foreign keys
 db.pragma('foreign_keys = ON');
@@ -129,7 +129,8 @@ function getAffectedTables(sql: string): string[] {
     "configuracao_relatorios_email",
     "destinatarios_relatorios_email",
     "relatorios_enviados_log",
-    "usuarios_sistema"
+    "usuarios_sistema",
+    "infracoes"
   ];
 
   const affected: string[] = [];
@@ -184,7 +185,8 @@ async function loadFirestoreToSqlite() {
     "tarifas_br",
     "faturas_receber",
     "viagem_historico",
-    "historico_status"
+    "historico_status",
+    "infracoes"
   ];
 
   for (const table of tables) {
@@ -234,6 +236,8 @@ export function initDb() {
       data_nf DATE NOT NULL,
       nota_fiscal VARCHAR(50),
       cte INTEGER,
+      chave_cte VARCHAR(100),
+      parent_cte_id INTEGER REFERENCES viagens(id) ON DELETE SET NULL,
       status VARCHAR(50) DEFAULT 'PENDENTE',
       motorista_id INTEGER REFERENCES motoristas(id),
       cm VARCHAR(20),
@@ -253,6 +257,7 @@ export function initDb() {
       vencimento DATE,
       data_emissao_cte DATE,
       data_recebimento DATE,
+      data_pagamento DATE,
       previsao_antecipada DATE,
       observacoes TEXT,
       antecipado INTEGER DEFAULT 0,
@@ -395,6 +400,20 @@ export function initDb() {
       gerenciar_configuracoes INTEGER DEFAULT 1,
       ativo INTEGER DEFAULT 1
     );
+
+    CREATE TABLE IF NOT EXISTS infracoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      motorista_id INTEGER REFERENCES motoristas(id) ON DELETE CASCADE,
+      motorista_nome VARCHAR(100) NOT NULL,
+      cm VARCHAR(20),
+      placas_carretas VARCHAR(50),
+      valor DECIMAL(10,2) NOT NULL,
+      data_infracao DATE,
+      observacao TEXT,
+      pdf_url TEXT,
+      pdf_drive_id TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Column alter fallbacks to match previous DB updates
@@ -487,7 +506,15 @@ export function initDb() {
   } catch (e) {}
 
   try {
+    db.prepare('ALTER TABLE viagens ADD COLUMN chave_cte VARCHAR(100)').run();
+  } catch (e) {}
+
+  try {
     db.prepare('ALTER TABLE viagens ADD COLUMN data_recebimento DATE').run();
+  } catch (e) {}
+
+  try {
+    db.prepare('ALTER TABLE viagens ADD COLUMN data_pagamento DATE').run();
   } catch (e) {}
 
   try {
@@ -571,6 +598,28 @@ export function initDb() {
         )
       `).run();
     } catch (e) {}
+
+    // Migrate any existing '[COMPLEMENTO DO CT-E...' observacoes inside the SQLite table to 'COMPLEMENTO DO CT-E'
+    try {
+      const rows = db.prepare("SELECT id, observacoes FROM viagens WHERE observacoes LIKE '%COMPLEMENTO%'").all() as { id: number; observacoes: string }[];
+      const regex = /\[COMPLEMENTO DO CT-E ORIGINAL nº \d+\](:\s*Pagamento parcial complementar\.?)?/gi;
+      let migrou = false;
+      for (const row of rows) {
+        if (row.observacoes) {
+          const novaObs = row.observacoes.replace(regex, "COMPLEMENTO DO CT-E");
+          if (novaObs !== row.observacoes) {
+            db.prepare("UPDATE viagens SET observacoes = ? WHERE id = ?").run(novaObs, row.id);
+            migrou = true;
+          }
+        }
+      }
+      if (migrou) {
+        console.log("[Firebase Migration] Migrated existing complementary observations in database.");
+        triggerTableSync("viagens");
+      }
+    } catch (e) {
+      console.error("Erro ao migrar observacoes de complemento:", e);
+    }
 
     // If seeds was inserted, immediately sync them up to Firestore!
     if (seeded) {
