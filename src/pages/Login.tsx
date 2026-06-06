@@ -165,12 +165,7 @@ export function Login({ onLoginSuccess }: LoginProps) {
               </div>
             </div>
 
-            {/* Hint / Helper Alert */}
-            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80 p-3 rounded-xl">
-              <p className="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed font-semibold text-center">
-                Credenciais padrão para teste: <span className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-1.5 py-0.5 rounded font-mono text-indigo-600 dark:text-[#5c54f4] mx-1">admin</span> / <span className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-1.5 py-0.5 rounded font-mono text-indigo-600 dark:text-[#5c54f4] mx-1">admin</span>
-              </p>
-            </div>
+
 
             {/* Submit Button */}
             <button
