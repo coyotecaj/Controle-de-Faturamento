@@ -5,7 +5,7 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import nodemailer from "nodemailer";
-import db, { initDb } from "./src/db.js";
+import db, { initDb, setIsPreloading, triggerTableSync } from "./src/db.js";
 
 async function startServer() {
   const app = express();
@@ -75,7 +75,7 @@ async function startServer() {
   });
 
   // Initialize DB
-  initDb();
+  await initDb();
 
   // API Routes
 
@@ -2482,68 +2482,120 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         return res.status(400).json({ error: "Nenhum dado recebido para importação." });
       }
 
-      db.transaction(() => {
-        db.prepare("PRAGMA foreign_keys = OFF").run();
+      // Disable foreign keys outside transaction first
+      db.prepare("PRAGMA foreign_keys = OFF").run();
+      // Suspend background Firestore sync signals
+      setIsPreloading(true);
 
-        const tables = [
-          "viagens",
-          "viagens_excluidas",
-          "produtos",
-          "motoristas",
-          "clientes",
-          "contatos_cliente",
-          "tarifas_br",
-          "faturas_receber",
-          "viagem_historico",
-          "historico_status",
-          "infracoes",
-          "usuarios_sistema",
-          "configuracao_relatorios_email",
-          "destinatarios_relatorios_email",
-          "relatorios_enviados_log"
-        ];
+      const importedTables: string[] = [];
 
-        // 1. Clear & insert only tables that are actually provided in this backup file
-        // To ensure backward compatibility with older spreadsheet backups!
-        const insertRows = (tableName: string, rows: any[]) => {
-          if (!rows || rows.length === 0) return;
+      try {
+        db.transaction(() => {
+          const tables = [
+            "viagens",
+            "viagens_excluidas",
+            "produtos",
+            "motoristas",
+            "clientes",
+            "contatos_cliente",
+            "tarifas_br",
+            "faturas_receber",
+            "viagem_historico",
+            "historico_status",
+            "infracoes",
+            "usuarios_sistema",
+            "configuracao_relatorios_email",
+            "destinatarios_relatorios_email",
+            "relatorios_enviados_log"
+          ];
 
-          // Obtain columns directly from database layout to be resilient against empty/sparse rows
-          const tableInfo = db.prepare(`PRAGMA table_info(${tableName})`).all() as { name: string }[];
-          const validColumns = tableInfo.map(col => col.name);
+          // 1. Clear & insert only tables that are actually provided in this backup file
+          // To ensure backward compatibility with older spreadsheet backups!
+          const insertRows = (tableName: string, rows: any[]) => {
+            if (!rows || rows.length === 0) return;
 
-          if (validColumns.length === 0) return;
+            // Obtain columns directly from database layout to be resilient against empty/sparse rows
+            const tableInfo = db.prepare(`PRAGMA table_info(${tableName})`).all() as { name: string, notnull: number, dflt_value: any, type: string }[];
+            const validColumns = tableInfo.map(col => col.name);
 
-          const cols = validColumns.join(', ');
-          const placeholders = validColumns.map(k => `@${k}`).join(', ');
-          const stmt = db.prepare(`INSERT OR REPLACE INTO ${tableName} (${cols}) VALUES (${placeholders})`);
-          
-          for (const row of rows) {
-            const bindData: any = {};
-            for (const col of validColumns) {
-              const val = row[col];
-              bindData[col] = (val !== undefined && val !== null && val !== "") ? val : null;
+            if (validColumns.length === 0) return;
+
+            const cols = validColumns.join(', ');
+            const placeholders = validColumns.map(k => `@${k}`).join(', ');
+            const stmt = db.prepare(`INSERT OR REPLACE INTO ${tableName} (${cols}) VALUES (${placeholders})`);
+            
+            for (const row of rows) {
+              // Skip placeholder rows or rows that do not have any valid columns of this table
+              if (row && (row.Mensagem !== undefined || row.mensagem !== undefined)) {
+                continue;
+              }
+              const hasAnyValidCol = validColumns.some(col => row && row[col] !== undefined);
+              if (!hasAnyValidCol) {
+                continue;
+              }
+
+              const bindData: any = {};
+              for (const colInfo of tableInfo) {
+                const col = colInfo.name;
+                let val = row[col];
+                
+                if (val === undefined || val === null || val === "") {
+                  if (colInfo.notnull === 1) {
+                    // If the column is NOT NULL, try using its default value or a safe type default
+                    if (colInfo.dflt_value !== null && colInfo.dflt_value !== undefined) {
+                      bindData[col] = colInfo.dflt_value;
+                    } else {
+                      const colType = (colInfo.type || "").toUpperCase();
+                      if (col === "id") {
+                        bindData[col] = null; // SQLite handles autoincrement when id is NULL
+                      } else if (colType.includes("INT") || colType.includes("NUM") || colType.includes("DEC") || colType.includes("REAL") || colType.includes("DOUBLE")) {
+                        bindData[col] = 0;
+                      } else if (colType.includes("DATE") || colType.includes("TIME")) {
+                        bindData[col] = new Date().toISOString().slice(0, 10);
+                      } else {
+                        bindData[col] = "";
+                      }
+                    }
+                  } else {
+                    bindData[col] = null;
+                  }
+                } else {
+                  bindData[col] = val;
+                }
+              }
+              stmt.run(bindData);
             }
-            stmt.run(bindData);
+          };
+
+          for (const table of tables) {
+            const rowsToInsert = backupData[table];
+            if (rowsToInsert !== undefined) {
+              // First wipe current records in this database table
+              db.prepare(`DELETE FROM ${table}`).run();
+              try {
+                db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run(table);
+              } catch (e) {}
+
+              // Populate table with rows from copy of database
+              insertRows(table, rowsToInsert);
+              importedTables.push(table);
+            }
           }
-        };
-
-        for (const table of tables) {
-          const rowsToInsert = backupData[table];
-          if (rowsToInsert !== undefined) {
-            // First wipe current records in this database table
-            db.prepare(`DELETE FROM ${table}`).run();
-            try {
-              db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run(table);
-            } catch (e) {}
-
-            // Populate table with rows from copy of database
-            insertRows(table, rowsToInsert);
-          }
-        }
-
+        })();
+      } finally {
+        // Resume synchronization and re-enable foreign keys
+        setIsPreloading(false);
         db.prepare("PRAGMA foreign_keys = ON").run();
-      })();
+      }
+
+      // Explicitly trigger synchronization for each table that was populated
+      for (const table of importedTables) {
+        try {
+          triggerTableSync(table);
+        } catch (syncErr) {
+          console.error(`Erro ao sincronizar tabela ${table} para o Firestore:`, syncErr);
+        }
+      }
 
       res.json({ success: true, message: "Banco de dados restaurado com sucesso!" });
     } catch (err: any) {

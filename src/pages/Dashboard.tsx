@@ -990,12 +990,12 @@ function DashboardCard({
   const getValueFontSizeClass = (val: string | number) => {
     const str = String(val);
     if (str.length > 14) {
-      return "text-sm min-[360px]:text-base sm:text-sm md:text-base lg:text-sm xl:text-base 2xl:text-sm min-[1480px]:text-xs min-[1700px]:text-sm min-[1850px]:text-base font-extrabold";
+      return "text-base sm:text-lg md:text-xl lg:text-lg xl:text-lg min-[1480px]:text-base min-[1700px]:text-lg min-[1850px]:text-xl font-extrabold";
     }
     if (str.length > 10) {
-      return "text-base min-[360px]:text-lg sm:text-base md:text-base lg:text-base xl:text-lg 2xl:text-base min-[1480px]:text-sm min-[1700px]:text-base min-[1850px]:text-lg font-extrabold";
+      return "text-lg sm:text-xl md:text-2xl lg:text-xl xl:text-xl min-[1480px]:text-lg min-[1700px]:text-xl min-[1850px]:text-2xl font-extrabold";
     }
-    return "text-lg min-[360px]:text-xl sm:text-lg md:text-xl lg:text-lg xl:text-xl 2xl:text-lg min-[1480px]:text-base min-[1700px]:text-lg min-[1850px]:text-2xl font-extrabold";
+    return "text-xl sm:text-2xl md:text-3xl lg:text-2xl xl:text-2xl min-[1480px]:text-xl min-[1700px]:text-2xl min-[1850px]:text-3xl font-extrabold";
   };
 
   return (

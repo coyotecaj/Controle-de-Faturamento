@@ -21,34 +21,48 @@ db.pragma('foreign_keys = ON');
 // Flag to disable up-syncing to Firestore during initial data pre-loading
 let isPreloading = false;
 
+export function setIsPreloading(state: boolean) {
+  isPreloading = state;
+}
+
 // Set of tables that have been successfully preloaded from Firestore to ensure we don't wipe collections on start failures
 export const preloadedTables = new Set<string>();
 
 // Queue and lock mechanism to serialize Firestore synchronization for each table
-const syncQueue: { [tableName: string]: { isSyncing: boolean; pending: boolean } } = {};
+const syncQueue: { [tableName: string]: { isSyncing: boolean; pending: boolean; timeout?: any } } = {};
 
 /**
- * Triggers background synchronization of an in-memory SQLite table to Firestore.
+ * Triggers background synchronization of an in-memory SQLite table to Firestore with a debounce.
  */
-function triggerTableSync(tableName: string) {
+export function triggerTableSync(tableName: string) {
   if (isPreloading) return;
 
   if (!syncQueue[tableName]) {
     syncQueue[tableName] = { isSyncing: false, pending: false };
   }
 
-  if (syncQueue[tableName].isSyncing) {
-    syncQueue[tableName].pending = true;
-    return;
+  // Debouncing: If standard database writes happen in quick succession (e.g. loops or updates),
+  // we clear the previous timeout and schedule a single upload run 1 second after the last write.
+  if (syncQueue[tableName].timeout) {
+    clearTimeout(syncQueue[tableName].timeout);
   }
 
-  syncQueue[tableName].isSyncing = true;
-  executeTableSync(tableName);
+  syncQueue[tableName].timeout = setTimeout(() => {
+    delete syncQueue[tableName].timeout;
+
+    if (syncQueue[tableName].isSyncing) {
+      syncQueue[tableName].pending = true;
+      return;
+    }
+
+    syncQueue[tableName].isSyncing = true;
+    executeTableSync(tableName);
+  }, 1000);
 }
 
 /**
- * Syncs all SQLite rows of a table to the corresponding Firestore collection,
- * in order of IDs, and deletes any Firestore documents that no longer exist in SQLite.
+ * Syncs all SQLite rows of a table to the corresponding Firestore collection in PARALLEL,
+ * and deletes any Firestore documents that no longer exist in SQLite in PARALLEL.
  */
 async function executeTableSync(tableName: string) {
   try {
@@ -64,8 +78,8 @@ async function executeTableSync(tableName: string) {
 
     const activeIds = new Set<string>();
 
-    // Commit current active rows as documents in Firestore
-    for (const row of rows) {
+    // Commit current active rows as documents in Firestore in parallel
+    const setPromises = rows.map(async (row) => {
       const docId = String(row.id);
       activeIds.add(docId);
 
@@ -77,20 +91,25 @@ async function executeTableSync(tableName: string) {
       }
 
       await setDoc(doc(firestoreDb, tableName, docId), cleanData);
-    }
+    });
 
+    await Promise.all(setPromises);
+
+    const deletePromises: Promise<void>[] = [];
     // ONLY delete orphaned documents if we have successfully preloaded this table's existing dataset.
     // If table preloading failed or has never run, deleting other rows is a critical data loss bug.
     if (preloadedTables.has(tableName)) {
       for (const fId of firestoreIds) {
         if (!activeIds.has(fId)) {
           console.log(`[Firebase Sync] Deleting orphaned document "${fId}" in layout for table "${tableName}"...`);
-          await deleteDoc(doc(firestoreDb, tableName, fId));
+          deletePromises.push(deleteDoc(doc(firestoreDb, tableName, fId)));
         }
       }
     } else {
       console.warn(`[Firebase Sync Shield] Blocked potential data wipe: "${tableName}" has not been verified as preloaded successfully from Firestore. Skipping orphaned deletions.`);
     }
+
+    await Promise.all(deletePromises);
 
     console.log(`[Firebase Sync] Synchronized table "${tableName}" to Firestore: ${rows.length} rows.`);
   } catch (err) {
@@ -165,10 +184,10 @@ db.prepare = function (sql: string) {
 } as any;
 
 /**
- * Downloads all data from Firestore collections and preloads them into the RAM database.
+ * Downloads all data from Firestore collections in parallel and preloads them into the RAM database.
  */
 async function loadFirestoreToSqlite() {
-  console.log("[Firebase Preload] Initializing download from Firestore...");
+  console.log("[Firebase Preload] Initializing download from Firestore in parallel...");
   isPreloading = true;
 
   const tables = [
@@ -189,46 +208,67 @@ async function loadFirestoreToSqlite() {
     "infracoes"
   ];
 
-  for (const table of tables) {
-    try {
-      const colRef = collection(firestoreDb, table);
-      const snapshot = await getDocs(colRef);
-      if (snapshot.empty) {
-        console.log(`[Firebase Preload] No existing documents found in Firestore for: ${table}`);
-        preloadedTables.add(table); // Successfully queried empty collection, safe to sync
-        continue;
+  try {
+    const fetchPromises = tables.map(async (table) => {
+      try {
+        const colRef = collection(firestoreDb, table);
+        const snapshot = await getDocs(colRef);
+        return { table, snapshot, error: null };
+      } catch (e: any) {
+        return { table, snapshot: null, error: e };
       }
+    });
 
-      console.log(`[Firebase Preload] Restoring ${snapshot.size} documents into RAM table: ${table}`);
+    const results = await Promise.all(fetchPromises);
 
+    // Run inside a database transaction to make it extremely efficient
+    const runTransaction = db.transaction(() => {
       // Turn off foreign keys temporarily to allow arbitrary load ordering of related entities
       db.prepare("PRAGMA foreign_keys = OFF").run();
 
-      for (const docSnap of snapshot.docs) {
-        const data = docSnap.data();
+      for (const { table, snapshot, error } of results) {
+        if (error) {
+          console.error(`[Firebase Preload Error] Failed preloading table "${table}":`, error);
+          continue;
+        }
 
-        const columns = Object.keys(data);
-        if (columns.length === 0) continue;
+        if (!snapshot || snapshot.empty) {
+          console.log(`[Firebase Preload] No existing documents found in Firestore for: ${table}`);
+          preloadedTables.add(table); // Successfully queried empty collection, safe to sync
+          continue;
+        }
 
-        const placeholders = columns.map(() => "?").join(", ");
-        const sql = `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`;
-        const values = columns.map(col => data[col]);
+        console.log(`[Firebase Preload] Restoring ${snapshot.size} documents into RAM table: ${table}`);
 
-        db.prepare(sql).run(...values);
+        for (const docSnap of snapshot.docs) {
+          const data = docSnap.data();
+
+          const columns = Object.keys(data);
+          if (columns.length === 0) continue;
+
+          const placeholders = columns.map(() => "?").join(", ");
+          const sql = `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`;
+          const values = columns.map(col => data[col]);
+
+          db.prepare(sql).run(...values);
+        }
+
+        preloadedTables.add(table); // Successfully populated RAM, safe to sync
       }
 
       db.prepare("PRAGMA foreign_keys = ON").run();
-      preloadedTables.add(table); // Successfully populated RAM, safe to sync
-    } catch (e) {
-      console.error(`[Firebase Preload Error] Failed preloading table "${table}":`, e);
-    }
-  }
+    });
 
-  isPreloading = false;
-  console.log("[Firebase Preload] Preload complete and synchronization enabled.");
+    runTransaction();
+  } catch (err) {
+    console.error("[Firebase Preload Multi-Error] Error during parallel preloading:", err);
+  } finally {
+    isPreloading = false;
+    console.log("[Firebase Preload] Preload complete and synchronization enabled.");
+  }
 }
 
-export function initDb() {
+export async function initDb() {
   // 1. Create schemas inside the in-memory SQLite database
   db.exec(`
     CREATE TABLE IF NOT EXISTS viagens (
@@ -534,107 +574,107 @@ export function initDb() {
   } catch (e) {}
 
   // 2. Perform ASYNC pre-load of Firestore into the local RAM database.
-  // Note: we run it synchronously (via await) or as a promise chain so that server operations don't run with empty database.
-  loadFirestoreToSqlite().then(() => {
-    // 3. Seed fallback if table is empty after preload
-    let seeded = false;
-    try {
-      const row = db.prepare("SELECT COUNT(*) as count FROM usuarios_sistema").get() as { count: number };
-      if (row.count === 0) {
-        db.prepare(`
-          INSERT INTO usuarios_sistema (
-            username, senha, nome, role, 
-            visualizar_dashboard, visualizar_calendario, gerenciar_viagens, gerenciar_clientes, 
-            gerenciar_motoristas, gerenciar_tarifas, gerenciar_faturas, 
-            ver_exclusoes, gerenciar_configuracoes, ativo
-          ) VALUES (
-            'admin', 'admin', 'Administrador Padrão', 'ADMIN',
-            1, 1, 1, 1, 1, 1, 1, 1, 1, 1
-          )
-        `).run();
-        seeded = true;
-      }
-    } catch (e) {
-      console.error("Failed to seed default admin: ", e);
-    }
+  // Note: we run it synchronously (via await) so that server operations don't run with empty database.
+  await loadFirestoreToSqlite();
 
-    try {
-      const row = db.prepare("SELECT COUNT(*) as count FROM configuracao_relatorios_email").get() as { count: number };
-      if (row.count === 0) {
-        db.prepare("INSERT INTO configuracao_relatorios_email (meta_faturamento, horario_envio_1, horario_envio_2, ativo) VALUES (6000000.00, '12:00', '18:00', 1)").run();
-        seeded = true;
-      }
-    } catch (e) {}
-
-    try {
-      const row = db.prepare("SELECT COUNT(*) as count FROM destinatarios_relatorios_email WHERE email = ?").get("coyotecaj@gmail.com") as { count: number };
-      if (row.count === 0) {
-        db.prepare("INSERT INTO destinatarios_relatorios_email (nome, email, ativo) VALUES (?, ?, ?)")
-          .run("Gerência - Coyote", "coyotecaj@gmail.com", 1);
-        seeded = true;
-      }
-    } catch (e) {}
-
-    try {
-      const row = db.prepare("SELECT COUNT(*) as count FROM destinatarios_relatorios_email WHERE email = ?").get("contato@flipbooks.com.br") as { count: number };
-      if (row.count === 0) {
-        db.prepare("INSERT INTO destinatarios_relatorios_email (nome, email, ativo) VALUES (?, ?, ?)")
-          .run("Suporte - Flipbooks", "contato@flipbooks.com.br", 1);
-        seeded = true;
-      }
-    } catch (e) {}
-
-    // Backfill CM and placas_carretas from index
-    try {
+  // 3. Seed fallback if table is empty after preload
+  let seeded = false;
+  try {
+    const row = db.prepare("SELECT COUNT(*) as count FROM usuarios_sistema").get() as { count: number };
+    if (row.count === 0) {
       db.prepare(`
-        UPDATE motoristas
-        SET cm = COALESCE(
-          cm,
-          (SELECT cm FROM viagens WHERE viagens.motorista_id = motoristas.id AND viagens.cm IS NOT NULL AND viagens.cm != '' ORDER BY id DESC LIMIT 1)
-        ),
-        placas_carretas = COALESCE(
-          placas_carretas,
-          (SELECT placas_carretas FROM viagens WHERE viagens.motorista_id = motoristas.id AND viagens.placas_carretas IS NOT NULL AND viagens.placas_carretas != '' ORDER BY id DESC LIMIT 1)
+        INSERT INTO usuarios_sistema (
+          username, senha, nome, role, 
+          visualizar_dashboard, visualizar_calendario, gerenciar_viagens, gerenciar_clientes, 
+          gerenciar_motoristas, gerenciar_tarifas, gerenciar_faturas, 
+          ver_exclusoes, gerenciar_configuracoes, ativo
+        ) VALUES (
+          'admin', 'admin', 'Administrador Padrão', 'ADMIN',
+          1, 1, 1, 1, 1, 1, 1, 1, 1, 1
         )
       `).run();
-    } catch (e) {}
+      seeded = true;
+    }
+  } catch (e) {
+    console.error("Failed to seed default admin: ", e);
+  }
 
-    // Migrate any existing '[COMPLEMENTO DO CT-E...' observacoes inside the SQLite table to 'COMPLEMENTO DO CT-E'
-    try {
-      const rows = db.prepare("SELECT id, observacoes FROM viagens WHERE observacoes LIKE '%COMPLEMENTO%'").all() as { id: number; observacoes: string }[];
-      const regex = /\[COMPLEMENTO DO CT-E ORIGINAL nº \d+\](:\s*Pagamento parcial complementar\.?)?/gi;
-      let migrou = false;
-      for (const row of rows) {
-        if (row.observacoes) {
-          const novaObs = row.observacoes.replace(regex, "COMPLEMENTO DO CT-E");
-          if (novaObs !== row.observacoes) {
-            db.prepare("UPDATE viagens SET observacoes = ? WHERE id = ?").run(novaObs, row.id);
-            migrou = true;
-          }
+  try {
+    const row = db.prepare("SELECT COUNT(*) as count FROM configuracao_relatorios_email").get() as { count: number };
+    if (row.count === 0) {
+      db.prepare("INSERT INTO configuracao_relatorios_email (meta_faturamento, horario_envio_1, horario_envio_2, ativo) VALUES (6000000.00, '12:00', '18:00', 1)").run();
+      seeded = true;
+    }
+  } catch (e) {}
+
+  try {
+    const row = db.prepare("SELECT COUNT(*) as count FROM destinatarios_relatorios_email WHERE email = ?").get("coyotecaj@gmail.com") as { count: number };
+    if (row.count === 0) {
+      db.prepare("INSERT INTO destinatarios_relatorios_email (nome, email, ativo) VALUES (?, ?, ?)")
+        .run("Gerência - Coyote", "coyotecaj@gmail.com", 1);
+      seeded = true;
+    }
+  } catch (e) {}
+
+  try {
+    const row = db.prepare("SELECT COUNT(*) as count FROM destinatarios_relatorios_email WHERE email = ?").get("contato@flipbooks.com.br") as { count: number };
+    if (row.count === 0) {
+      db.prepare("INSERT INTO destinatarios_relatorios_email (nome, email, ativo) VALUES (?, ?, ?)")
+        .run("Suporte - Flipbooks", "contato@flipbooks.com.br", 1);
+      seeded = true;
+    }
+  } catch (e) {}
+
+  // Backfill CM and placas_carretas from index
+  try {
+    db.prepare(`
+      UPDATE motoristas
+      SET cm = COALESCE(
+        cm,
+        (SELECT cm FROM viagens WHERE viagens.motorista_id = motoristas.id AND viagens.cm IS NOT NULL AND viagens.cm != '' ORDER BY id DESC LIMIT 1)
+      ),
+      placas_carretas = COALESCE(
+        placas_carretas,
+        (SELECT placas_carretas FROM viagens WHERE viagens.motorista_id = motoristas.id AND viagens.placas_carretas IS NOT NULL AND viagens.placas_carretas != '' ORDER BY id DESC LIMIT 1)
+      )
+    `).run();
+  } catch (e) {}
+
+  // Migrate any existing '[COMPLEMENTO DO CT-E...' observacoes inside the SQLite table to 'COMPLEMENTO DO CT-E'
+  try {
+    const rows = db.prepare("SELECT id, observacoes FROM viagens WHERE observacoes LIKE '%COMPLEMENTO%'").all() as { id: number; observacoes: string }[];
+    const regex = /\[COMPLEMENTO DO CT-E ORIGINAL nº \d+\](:\s*Pagamento parcial complementar\.?)?/gi;
+    let migrou = false;
+    for (const row of rows) {
+      if (row.observacoes) {
+        const novaObs = row.observacoes.replace(regex, "COMPLEMENTO DO CT-E");
+        if (novaObs !== row.observacoes) {
+          db.prepare("UPDATE viagens SET observacoes = ? WHERE id = ?").run(novaObs, row.id);
+          migrou = true;
         }
       }
-      if (migrou) {
-        console.log("[Firebase Migration] Migrated existing complementary observations in database.");
-        triggerTableSync("viagens");
-      }
-    } catch (e) {
-      console.error("Erro ao migrar observacoes de complemento:", e);
     }
+    if (migrou) {
+      console.log("[Firebase Migration] Migrated existing complementary observations in database.");
+      triggerTableSync("viagens");
+    }
+  } catch (e) {
+    console.error("Erro ao migrar observacoes de complemento:", e);
+  }
 
-    // If seeds was inserted, immediately sync them up to Firestore!
-    if (seeded) {
-      console.log("[Firebase Preload] Seed data detected, triggering synchronization upload...");
-      const tables = [
-        "usuarios_sistema",
-        "configuracao_relatorios_email",
-        "destinatarios_relatorios_email",
-        "motoristas"
-      ];
-      for (const t of tables) {
-        triggerTableSync(t);
-      }
+  // If seeds was inserted, immediately sync them up to Firestore!
+  if (seeded) {
+    console.log("[Firebase Preload] Seed data detected, triggering synchronization upload...");
+    const tables = [
+      "usuarios_sistema",
+      "configuracao_relatorios_email",
+      "destinatarios_relatorios_email",
+      "motoristas"
+    ];
+    for (const t of tables) {
+      triggerTableSync(t);
     }
-  });
+  }
 }
 
 export default db;

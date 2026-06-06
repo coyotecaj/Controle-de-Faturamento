@@ -628,31 +628,32 @@ export function Configuracoes() {
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: "binary" });
+        const data = evt.target?.result;
+        const wb = XLSX.read(data, { type: "array" });
         const backupData: any = {};
 
-        const sheetMapping: { [key: string]: string } = {
-          "Viagens": "viagens",
-          "Exclusoes": "viagens_excluidas",
-          "Produtos": "produtos",
-          "Motoristas": "motoristas",
-          "Clientes": "clientes",
-          "Contatos": "contatos_cliente",
-          "Tarifas": "tarifas_br",
-          "Faturas": "faturas_receber",
-          "Viagem_Historico": "viagem_historico",
-          "Historico_Status": "historico_status",
-          "Infracoes": "infracoes",
-          "Usuarios_Sistema": "usuarios_sistema",
-          "Config_Email": "configuracao_relatorios_email",
-          "Destinatarios_Email": "destinatarios_relatorios_email",
-          "Logs_Envio_Email": "relatorios_enviados_log"
+        const sheetMappingNormalized: { [key: string]: string } = {
+          "viagens": "viagens",
+          "exclusoes": "viagens_excluidas",
+          "produtos": "produtos",
+          "motoristas": "motoristas",
+          "clientes": "clientes",
+          "contatos": "contatos_cliente",
+          "tarifas": "tarifas_br",
+          "faturas": "faturas_receber",
+          "viagem_historico": "viagem_historico",
+          "historico_status": "historico_status",
+          "infracoes": "infracoes",
+          "usuarios_sistema": "usuarios_sistema",
+          "config_email": "configuracao_relatorios_email",
+          "destinatarios_email": "destinatarios_relatorios_email",
+          "logs_envio_email": "relatorios_enviados_log"
         };
 
         let sheetsCount = 0;
         wb.SheetNames.forEach((sheetName) => {
-          const dbKey = sheetMapping[sheetName];
+          const normalized = sheetName.trim().toLowerCase();
+          const dbKey = sheetMappingNormalized[normalized];
           if (dbKey) {
             const ws = wb.Sheets[sheetName];
             const rows = XLSX.utils.sheet_to_json(ws);
@@ -678,7 +679,10 @@ export function Configuracoes() {
           throw new Error(resJson.error || "Erro ao salvar os novos dados.");
         }
 
-        setBackupSuccess("Excelente! Cópia de segurança restaurada com sucesso a partir da planilha.");
+        setBackupSuccess("Excelente! Cópia de segurança restaurada com sucesso a partir da planilha. Recarregando dados...");
+        setTimeout(() => {
+          window.location.reload();
+        }, 1500);
       } catch (err: any) {
         console.error(err);
         setBackupError("Erro ao importar planilha: " + (err.message || err));
@@ -694,7 +698,7 @@ export function Configuracoes() {
       e.target.value = "";
     };
 
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const handleCheckboxChange = (key: keyof typeof options) => {

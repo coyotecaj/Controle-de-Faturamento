@@ -96,12 +96,12 @@ const formatBRL = (val: number) => {
 const getValueFontSizeClass = (valueStr: string) => {
   const len = valueStr.length;
   if (len > 14) {
-    return "text-xs min-[380px]:text-sm sm:text-lg md:text-xl xl:text-[10px] min-[1350px]:text-xs min-[1480px]:text-sm min-[1650px]:text-base min-[1750px]:text-lg 2xl:text-xl font-black";
+    return "text-base sm:text-lg md:text-xl xl:text-xl min-[1440px]:text-lg min-[1600px]:text-xl 2xl:text-2xl font-black";
   }
   if (len > 10) {
-    return "text-sm min-[380px]:text-base sm:text-xl md:text-2xl xl:text-[11px] min-[1350px]:text-xs min-[1480px]:text-sm min-[1650px]:text-lg min-[1750px]:text-xl 2xl:text-2xl font-black";
+    return "text-lg sm:text-xl md:text-2xl xl:text-2xl min-[1440px]:text-xl min-[1600px]:text-2xl 2xl:text-3xl font-black";
   }
-  return "text-base min-[380px]:text-lg sm:text-2xl md:text-3xl xl:text-xs min-[1350px]:text-sm min-[1480px]:text-base min-[1650px]:text-xl min-[1750px]:text-2xl 2xl:text-3xl font-black";
+  return "text-xl sm:text-2xl md:text-3xl xl:text-3xl min-[1440px]:text-2xl min-[1600px]:text-3xl 2xl:text-4xl font-black";
 };
 
 export function Faturas() {
@@ -124,6 +124,7 @@ export function Faturas() {
   const [historico, setHistorico] = useState<any[]>([]);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [periodFilter, setPeriodFilter] = useState("Este Mês");
   const [dateType, setDateType] = useState<"vencimento" | "emissao">("vencimento");
   const [showFilters, setShowFilters] = useState(false);
   const dateInputRef = useRef<HTMLInputElement>(null);
@@ -436,6 +437,53 @@ export function Faturas() {
     .catch(console.error);
   };
 
+  const isDateInPeriod = (targetDate: string) => {
+    if (!targetDate) {
+      return periodFilter === "Todo o Período";
+    }
+
+    const compDate = targetDate.includes("T") ? targetDate.split("T")[0] : targetDate;
+
+    if (periodFilter === "Este Mês") {
+      const today = new Date();
+      const year = today.getFullYear();
+      const month = String(today.getMonth() + 1).padStart(2, "0");
+      return compDate.startsWith(`${year}-${month}`);
+    }
+    
+    if (periodFilter === "Últimos 30 dias") {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(today.getDate() - 30);
+      thirtyDaysAgo.setHours(0, 0, 0, 0);
+
+      const parts = compDate.split("-");
+      if (parts.length === 3) {
+        const vYear = parseInt(parts[0], 10);
+        const vMonth = parseInt(parts[1], 10);
+        const vDay = parseInt(parts[2], 10);
+        const vDate = new Date(vYear, vMonth - 1, vDay);
+        vDate.setHours(0, 0, 0, 0);
+        return vDate >= thirtyDaysAgo && vDate <= today;
+      }
+      return false;
+    }
+    
+    if (periodFilter === "Este Ano") {
+      const today = new Date();
+      return compDate.startsWith(`${today.getFullYear()}-`);
+    }
+    
+    if (periodFilter === "Personalizado") {
+      if (startDate && compDate < startDate) return false;
+      if (endDate && compDate > endDate) return false;
+      return true;
+    }
+    
+    return true; // "Todo o Período"
+  };
+
   const dateFilteredFaturas = (Array.isArray(faturas) ? faturas : []).filter((fatura) => {
     const term = searchTerm.toLowerCase();
     const matchesSearch = !term || 
@@ -443,16 +491,9 @@ export function Faturas() {
       (fatura.nota_fiscal && fatura.nota_fiscal.toLowerCase().includes(term)) ||
       (fatura.cte && String(fatura.cte).includes(term));
 
-    if (startDate || endDate) {
-      const targetDate = dateType === "vencimento" ? fatura.vencimento : fatura.data_nf;
-      if (targetDate) {
-        const compDate = targetDate.includes("T") ? targetDate.split("T")[0] : targetDate;
-        if (startDate && compDate < startDate) return false;
-        if (endDate && compDate > endDate) return false;
-      } else {
-        return false;
-      }
-    }
+    const targetDate = dateType === "vencimento" ? fatura.vencimento : fatura.data_nf;
+    if (!isDateInPeriod(targetDate || "")) return false;
+
     return matchesSearch;
   });
 
@@ -598,7 +639,7 @@ export function Faturas() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 min-[1440px]:grid-cols-6">
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
             <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center shrink-0">
@@ -725,7 +766,27 @@ export function Faturas() {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full lg:w-auto">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full lg:w-auto">
+            <div className="flex items-center space-x-2 w-full lg:w-[260px]">
+              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Período:</span>
+              <select
+                className="rounded-xl border-slate-200 dark:border-slate-700 text-sm font-bold focus:border-indigo-500 focus:ring-indigo-500 h-11 px-4 border text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 shadow-sm transition-colors w-full"
+                value={periodFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPeriodFilter(val);
+                  if (val === "Personalizado") {
+                    setShowFilters(true);
+                  }
+                }}
+              >
+                <option value="Este Mês">Este Mês</option>
+                <option value="Últimos 30 dias">Últimos 30 dias</option>
+                <option value="Este Ano">Este Ano</option>
+                <option value="Todo o Período">Todo o Período</option>
+                <option value="Personalizado">Personalizado</option>
+              </select>
+            </div>
             <button
               onClick={() => setShowFilters(!showFilters)}
               className={cn(
@@ -770,7 +831,10 @@ export function Faturas() {
               <input
                 type="date"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  setPeriodFilter("Personalizado");
+                }}
                 className="w-full rounded-xl border-slate-200 dark:border-slate-700 text-sm font-medium h-10 px-3 bg-white dark:bg-slate-900"
               />
             </div>
@@ -779,20 +843,24 @@ export function Faturas() {
               <input
                 type="date"
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setPeriodFilter("Personalizado");
+                }}
                 className="w-full rounded-xl border-slate-200 dark:border-slate-700 text-sm font-medium h-10 px-3 bg-white dark:bg-slate-900"
               />
             </div>
-            {(startDate || endDate) && (
+            {(startDate || endDate || periodFilter !== "Este Mês") && (
               <div className="md:col-span-3 flex justify-end">
                 <button
                   onClick={() => {
                     setStartDate("");
                     setEndDate("");
+                    setPeriodFilter("Este Mês");
                   }}
                   className="text-xs font-bold text-rose-600 flex items-center hover:text-rose-700"
                 >
-                  <X className="mr-1 h-3.5 w-3.5" /> Limpar datas do filtro
+                  <X className="mr-1 h-3.5 w-3.5" /> Limpar filtros de período
                 </button>
               </div>
             )}

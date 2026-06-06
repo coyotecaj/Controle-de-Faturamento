@@ -43,6 +43,7 @@ export function Viagens() {
   const [clienteFilter, setClienteFilter] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [periodFilter, setPeriodFilter] = useState("Este Mês");
   const [showFilters, setShowFilters] = useState(false);
   const [tipoCteFilter, setTipoCteFilter] = useState<"Todos" | "Origens" | "Complementos">("Todos");
   const [selectedViagem, setSelectedViagem] = useState<Viagem | null>(null);
@@ -138,14 +139,57 @@ export function Viagens() {
   };
 
   // Derived data for conditional filters
+  const isDateInPeriod = (dataNfStr: string) => {
+    if (!dataNfStr) return false;
+    
+    // Period and Date range filter
+    if (periodFilter === "Este Mês") {
+      const today = new Date();
+      const year = today.getFullYear();
+      const month = String(today.getMonth() + 1).padStart(2, "0");
+      return dataNfStr.startsWith(`${year}-${month}`);
+    }
+    
+    if (periodFilter === "Últimos 30 dias") {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(today.getDate() - 30);
+      thirtyDaysAgo.setHours(0, 0, 0, 0);
+
+      const parts = dataNfStr.split("-");
+      if (parts.length === 3) {
+        const vYear = parseInt(parts[0], 10);
+        const vMonth = parseInt(parts[1], 10);
+        const vDay = parseInt(parts[2], 10);
+        const vDate = new Date(vYear, vMonth - 1, vDay);
+        vDate.setHours(0, 0, 0, 0);
+        return vDate >= thirtyDaysAgo && vDate <= today;
+      }
+      return false;
+    }
+    
+    if (periodFilter === "Este Ano") {
+      const today = new Date();
+      return dataNfStr.startsWith(`${today.getFullYear()}-`);
+    }
+    
+    if (periodFilter === "Personalizado") {
+      if (startDate && dataNfStr < startDate) return false;
+      if (endDate && dataNfStr > endDate) return false;
+      return true;
+    }
+    
+    return true; // "Todo o Período"
+  };
+
   const getFilteredOptions = () => {
     // Motoristas options should be filtered by selected client and dates
     const availableMotoristas = Array.from(new Set(
       viagens
         .filter(v => 
           (!clienteFilter || v.cliente_nome === clienteFilter) && 
-          (!startDate || v.data_nf >= startDate) && 
-          (!endDate || v.data_nf <= endDate)
+          isDateInPeriod(v.data_nf)
         )
         .map(v => v.motorista_nome)
     )).filter(Boolean).sort();
@@ -155,8 +199,7 @@ export function Viagens() {
       viagens
         .filter(v => 
           (!motoristaFilter || v.motorista_nome === motoristaFilter) && 
-          (!startDate || v.data_nf >= startDate) && 
-          (!endDate || v.data_nf <= endDate)
+          isDateInPeriod(v.data_nf)
         )
         .map(v => v.cliente_nome)
     )).filter(Boolean).sort();
@@ -227,9 +270,8 @@ export function Viagens() {
     // Cliente filter
     if (clienteFilter && viagem.cliente_nome !== clienteFilter) return false;
 
-    // Date range filter
-    if (startDate && viagem.data_nf < startDate) return false;
-    if (endDate && viagem.data_nf > endDate) return false;
+    // Period and Date range filter
+    if (!isDateInPeriod(viagem.data_nf)) return false;
 
     // Status filter
     if (statusFilter !== "Todos") {
@@ -489,7 +531,7 @@ export function Viagens() {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full lg:w-auto">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 w-full lg:w-auto">
             <button 
               onClick={() => setShowFilters(!showFilters)}
               className={cn(
@@ -521,6 +563,23 @@ export function Viagens() {
               <option>1º Decêndio</option>
               <option>2º Decêndio</option>
               <option>3º Decêndio</option>
+            </select>
+            <select
+              className="rounded-xl border-slate-200 dark:border-slate-700 text-sm font-bold focus:border-indigo-500 focus:ring-indigo-500 h-11 px-4 border text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 shadow-sm transition-colors w-full"
+              value={periodFilter}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPeriodFilter(val);
+                if (val === "Personalizado") {
+                  setShowFilters(true);
+                }
+              }}
+            >
+              <option value="Este Mês">Este Mês</option>
+              <option value="Últimos 30 dias">Últimos 30 dias</option>
+              <option value="Este Ano">Este Ano</option>
+              <option value="Todo o Período">Todo o Período</option>
+              <option value="Personalizado">Personalizado</option>
             </select>
           </div>
         </div>
@@ -583,7 +642,10 @@ export function Viagens() {
               <input
                 type="date"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  setPeriodFilter("Personalizado");
+                }}
                 className="w-full rounded-xl border-slate-200 dark:border-slate-700 text-sm font-medium h-10 px-3 bg-white dark:bg-slate-900"
               />
             </div>
@@ -592,11 +654,14 @@ export function Viagens() {
               <input
                 type="date"
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setPeriodFilter("Personalizado");
+                }}
                 className="w-full rounded-xl border-slate-200 dark:border-slate-700 text-sm font-medium h-10 px-3 bg-white dark:bg-slate-900"
               />
             </div>
-            {(motoristaFilter || clienteFilter || startDate || endDate || statusFilter !== "Todos" || tipoCteFilter !== "Todos") && (
+            {(motoristaFilter || clienteFilter || startDate || endDate || statusFilter !== "Todos" || tipoCteFilter !== "Todos" || periodFilter !== "Este Mês") && (
               <div className="lg:col-span-6 flex justify-end mt-2">
                 <button
                   onClick={() => {
@@ -606,6 +671,7 @@ export function Viagens() {
                     setEndDate("");
                     setStatusFilter("Todos");
                     setTipoCteFilter("Todos");
+                    setPeriodFilter("Este Mês");
                   }}
                   className="text-xs font-bold text-rose-600 flex items-center hover:text-rose-700"
                 >
