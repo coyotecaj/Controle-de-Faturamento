@@ -8,6 +8,13 @@ interface Contato {
   email: string;
 }
 
+interface RegraPersonalizada {
+  inicio: string;
+  fim: string;
+  vencimento: string;
+  referencia_mes?: string;
+}
+
 interface Cliente {
   id: number;
   razao_social: string;
@@ -21,7 +28,9 @@ interface Cliente {
   personalizado_inicio?: number;
   personalizado_fim?: number;
   personalizado_vencimento?: number;
+  regras_personalizadas?: string;
   pagamento_quinzenal?: number;
+  vencimento_igual_previsao?: number;
   contatos: Contato[];
 }
 
@@ -42,7 +51,9 @@ export function Clientes() {
   const [personalizadoInicio, setPersonalizadoInicio] = useState("");
   const [personalizadoFim, setPersonalizadoFim] = useState("");
   const [personalizadoVencimento, setPersonalizadoVencimento] = useState("");
+  const [regrasPersonalizadas, setRegrasPersonalizadas] = useState<RegraPersonalizada[]>([]);
   const [pagamentoQuinzenal, setPagamentoQuinzenal] = useState(false);
+  const [vencimentoIgualPrevisao, setVencimentoIgualPrevisao] = useState(false);
   const [ativo, setAtivo] = useState(1);
   const [contatos, setContatos] = useState<Contato[]>([]);
 
@@ -76,8 +87,37 @@ export function Clientes() {
       setPersonalizadoFim(cliente.personalizado_fim ? cliente.personalizado_fim.toString() : "");
       setPersonalizadoVencimento(cliente.personalizado_vencimento ? cliente.personalizado_vencimento.toString() : "");
       setPagamentoQuinzenal(cliente.pagamento_quinzenal === 1);
+      setVencimentoIgualPrevisao(cliente.vencimento_igual_previsao === 1);
       setAtivo(cliente.ativo);
       setContatos(cliente.contatos || []);
+
+      let loadedRules: RegraPersonalizada[] = [];
+      if (cliente.regras_personalizadas) {
+        try {
+          const parsed = typeof cliente.regras_personalizadas === "string"
+            ? JSON.parse(cliente.regras_personalizadas)
+            : cliente.regras_personalizadas;
+          if (Array.isArray(parsed)) {
+            loadedRules = parsed.map((r: any) => ({
+              inicio: (r.inicio || r.personalizado_inicio || "").toString(),
+              fim: (r.fim || r.personalizado_fim || "").toString(),
+              vencimento: (r.vencimento || r.personalizado_vencimento || "").toString(),
+              referencia_mes: r.referencia_mes || "mes_seguinte",
+            }));
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }
+      if (loadedRules.length === 0 && cliente.personalizado_inicio && cliente.personalizado_vencimento) {
+        loadedRules = [{
+          inicio: cliente.personalizado_inicio.toString(),
+          fim: (cliente.personalizado_fim || "").toString(),
+          vencimento: cliente.personalizado_vencimento.toString(),
+          referencia_mes: "mes_seguinte"
+        }];
+      }
+      setRegrasPersonalizadas(loadedRules);
     } else {
       setEditingCliente(null);
       setRazaoSocial("");
@@ -91,8 +131,10 @@ export function Clientes() {
       setPersonalizadoFim("");
       setPersonalizadoVencimento("");
       setPagamentoQuinzenal(false);
+      setVencimentoIgualPrevisao(false);
       setAtivo(1);
       setContatos([]);
+      setRegrasPersonalizadas([]);
     }
     setIsModalOpen(true);
   };
@@ -102,7 +144,7 @@ export function Clientes() {
     setEditingCliente(null);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const payload = {
       razao_social: razaoSocial,
@@ -112,10 +154,19 @@ export function Clientes() {
       dias_vencimento: diasVencimento ? parseInt(diasVencimento) : null,
       quinzena_dia_15: quinzenaDia15 ? parseInt(quinzenaDia15) : null,
       quinzena_dia_31: quinzenaDia31 ? parseInt(quinzenaDia31) : null,
-      personalizado_inicio: personalizadoInicio ? parseInt(personalizadoInicio) : null,
-      personalizado_fim: personalizadoFim ? parseInt(personalizadoFim) : null,
-      personalizado_vencimento: personalizadoVencimento ? parseInt(personalizadoVencimento) : null,
+      personalizado_inicio: regrasPersonalizadas.length > 0 && regrasPersonalizadas[0].inicio ? parseInt(regrasPersonalizadas[0].inicio) : null,
+      personalizado_fim: regrasPersonalizadas.length > 0 && regrasPersonalizadas[0].fim ? parseInt(regrasPersonalizadas[0].fim) : null,
+      personalizado_vencimento: regrasPersonalizadas.length > 0 && regrasPersonalizadas[0].vencimento ? parseInt(regrasPersonalizadas[0].vencimento) : null,
+      regras_personalizadas: regrasPersonalizadas
+        .filter(r => r.inicio && r.vencimento)
+        .map(r => ({
+          inicio: parseInt(r.inicio),
+          fim: parseInt(r.fim),
+          vencimento: parseInt(r.vencimento),
+          referencia_mes: r.referencia_mes || 'mes_seguinte'
+        })),
       pagamento_quinzenal: pagamentoQuinzenal,
+      vencimento_igual_previsao: vencimentoIgualPrevisao,
       ativo,
       contatos
     };
@@ -152,6 +203,71 @@ export function Clientes() {
       console.error(err);
       alert("Erro ao excluir cliente.");
     }
+  };
+
+  const renderRegraVencimento = (cliente: Cliente) => {
+    const tipo = cliente.tipo_vencimento || "DIAS";
+    if (tipo === "DIAS") {
+      return (
+        <span className="font-semibold text-slate-700 dark:text-slate-300">
+          Faturamento + {cliente.dias_vencimento || 0} dias
+        </span>
+      );
+    }
+    if (tipo === "QUINZENA") {
+      return (
+        <span className="font-semibold text-slate-700 dark:text-slate-300">
+          Quinzena (Dia 15: {cliente.quinzena_dia_15 || "-"}, Dia 31: {cliente.quinzena_dia_31 || "-"})
+        </span>
+      );
+    }
+    if (tipo === "DESCARGA") {
+      return <span className="font-semibold text-slate-700 dark:text-slate-300">Descarga</span>;
+    }
+    if (tipo === "PERSONALIZADO") {
+      let rules: any[] = [];
+      if (cliente.regras_personalizadas) {
+        try {
+          rules = typeof cliente.regras_personalizadas === "string"
+            ? JSON.parse(cliente.regras_personalizadas)
+            : cliente.regras_personalizadas;
+        } catch (e) {
+          // ignore
+        }
+      }
+      if (!Array.isArray(rules) || rules.length === 0) {
+        if (cliente.personalizado_inicio && cliente.personalizado_vencimento) {
+          rules = [{
+            inicio: cliente.personalizado_inicio,
+            fim: cliente.personalizado_fim,
+            vencimento: cliente.personalizado_vencimento
+          }];
+        }
+      }
+
+      if (rules.length === 0) {
+        return <span className="text-slate-400">Sem regras</span>;
+      }
+
+      return (
+        <div className="flex flex-col gap-1">
+          {rules.map((r: any, i: number) => {
+            let refText = "do mês seguinte";
+            if (r.referencia_mes === "mesmo_mes") {
+              refText = "do mesmo mês";
+            } else if (r.referencia_mes === "mes_fim_intervalo") {
+              refText = "do mesmo mês do dia fim";
+            }
+            return (
+              <span key={i} className="text-slate-600 dark:text-slate-300">
+                De {r.inicio}º à {r.fim} - Pagamento dia {r.vencimento} {refText}
+              </span>
+            );
+          })}
+        </div>
+      );
+    }
+    return "-";
   };
 
   const filteredClientes = clientes.filter(c => 
@@ -199,6 +315,7 @@ export function Clientes() {
                 <th className="px-6 py-4">Razão Social</th>
                 <th className="px-6 py-4">CNPJ</th>
                 <th className="px-6 py-4">Filial</th>
+                <th className="px-6 py-4">Regra de Vencimento</th>
                 <th className="px-6 py-4 text-right">Ações</th>
               </tr>
             </thead>
@@ -225,6 +342,9 @@ export function Clientes() {
                     </td>
                     <td className="px-6 py-4 text-slate-600 dark:text-slate-300 font-medium">
                       {cliente.filial || "-"}
+                    </td>
+                    <td className="px-6 py-4 text-slate-600 dark:text-slate-300 font-medium text-xs">
+                      {renderRegraVencimento(cliente)}
                     </td>
                     <td className="px-6 py-4 text-right space-x-2">
                       <button
@@ -299,15 +419,14 @@ export function Clientes() {
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between">
-                  <div>
-                    {cliente.tipo_vencimento && (
-                      <span className="text-[10px] text-slate-400 font-bold uppercase">
-                        Venc.: {cliente.tipo_vencimento === 'DIAS' ? `${cliente.dias_vencimento || 0} dias` : 'Quinzena'}
-                      </span>
-                    )}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800/60 flex flex-col gap-2">
+                  <div className="text-xs">
+                    <span className="text-[10px] text-slate-400 font-bold uppercase block mb-1">
+                      Regra de Vencimento
+                    </span>
+                    {renderRegraVencimento(cliente)}
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-100/50 dark:border-slate-800/45">
                     <button
                       onClick={() => handleOpenModal(cliente)}
                       className="inline-flex items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 px-3.5 py-2 text-xs font-black text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
@@ -418,7 +537,13 @@ export function Clientes() {
                   </label>
                   <select
                     value={tipoVencimento}
-                    onChange={(e) => setTipoVencimento(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTipoVencimento(val);
+                      if (val === "QUINZENA") {
+                        setPagamentoQuinzenal(true);
+                      }
+                    }}
                     className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-900 dark:text-slate-100 text-sm"
                   >
                     <option value="DIAS">Dias Corridos</option>
@@ -429,50 +554,126 @@ export function Clientes() {
                 </div>
 
                 {tipoVencimento === 'PERSONALIZADO' && (
-                  <>
-                    <div>
-                      <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">
-                        Dia de Início (Intervalo)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="31"
-                        value={personalizadoInicio}
-                        onChange={(e) => setPersonalizadoInicio(e.target.value)}
-                        placeholder="Dia Início"
-                        className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-900 dark:text-slate-100 text-sm"
-                      />
+                  <div className="md:col-span-2 border border-slate-200 dark:border-slate-700/60 rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-800/30">
+                    <div className="flex items-center justify-between mb-4 border-b border-slate-200/60 dark:border-slate-700/60 pb-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200">Intervalos de Regras Personalizadas</h4>
+                        <p className="text-xs text-slate-500">Defina os intervalos de emissão de CT-e, seus respectivos dias de pagamento e mês de vencimento de referência.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setRegrasPersonalizadas([...regrasPersonalizadas, { inicio: "", fim: "", vencimento: "", referencia_mes: "mes_seguinte" }])}
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Adicionar Intervalo
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">
-                        Dia Fim (Intervalo)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="31"
-                        value={personalizadoFim}
-                        onChange={(e) => setPersonalizadoFim(e.target.value)}
-                        placeholder="Dia Fim"
-                        className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-900 dark:text-slate-100 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">
-                        Dia de Vencimento
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="31"
-                        value={personalizadoVencimento}
-                        onChange={(e) => setPersonalizadoVencimento(e.target.value)}
-                        placeholder="Vencimento"
-                        className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-900 dark:text-slate-100 text-sm"
-                      />
-                    </div>
-                  </>
+
+                    {regrasPersonalizadas.length === 0 ? (
+                      <div className="text-center py-6">
+                        <p className="text-sm text-slate-400 dark:text-slate-500">Nenhum intervalo configurado. Clique no botão acima para adicionar regras.</p>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-3">
+                        {regrasPersonalizadas.map((regra, index) => (
+                          <div key={index} className="flex flex-wrap md:flex-nowrap items-end gap-3 p-3 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800/80 rounded-xl relative group">
+                            <div className="w-full md:w-[15%]">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                                De (Dia)
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                max="31"
+                                required
+                                value={regra.inicio}
+                                onChange={(e) => {
+                                  const updated = [...regrasPersonalizadas];
+                                  updated[index].inicio = e.target.value;
+                                  setRegrasPersonalizadas(updated);
+                                }}
+                                placeholder="Dia"
+                                className="w-full px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            </div>
+
+                            <div className="w-full md:w-[15%]">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                                Até (Dia)
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                max="31"
+                                required
+                                value={regra.fim}
+                                onChange={(e) => {
+                                  const updated = [...regrasPersonalizadas];
+                                  updated[index].fim = e.target.value;
+                                  setRegrasPersonalizadas(updated);
+                                }}
+                                placeholder="Dia"
+                                className="w-full px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            </div>
+
+                            <div className="w-full md:w-[20%]">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                                Dia Vencimento
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                max="31"
+                                required
+                                value={regra.vencimento}
+                                onChange={(e) => {
+                                  const updated = [...regrasPersonalizadas];
+                                  updated[index].vencimento = e.target.value;
+                                  setRegrasPersonalizadas(updated);
+                                }}
+                                placeholder="Dia"
+                                className="w-full px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-900 dark:text-slate-100 text-sm"
+                              />
+                            </div>
+
+                            <div className="w-full md:w-[45%]">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                                Referência Mês
+                              </label>
+                              <select
+                                value={regra.referencia_mes || "mes_seguinte"}
+                                onChange={(e) => {
+                                  const updated = [...regrasPersonalizadas];
+                                  updated[index].referencia_mes = e.target.value;
+                                  setRegrasPersonalizadas(updated);
+                                }}
+                                className="w-full px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-900 dark:text-slate-100 text-sm bg-white dark:bg-slate-900"
+                              >
+                                <option value="mes_seguinte">Mês seguinte à emissão</option>
+                                <option value="mesmo_mes">Mesmo mês da emissão</option>
+                                <option value="mes_fim_intervalo">Mesmo mês do dia fim (conforme fim intervalo)</option>
+                              </select>
+                            </div>
+
+                            <div className="w-auto pb-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = regrasPersonalizadas.filter((_, i) => i !== index);
+                                  setRegrasPersonalizadas(updated);
+                                }}
+                                className="p-2 text-slate-400 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer"
+                                title="Remover intervalo"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {tipoVencimento === 'DIAS' && (
@@ -523,17 +724,32 @@ export function Clientes() {
                   </>
                 )}
 
-                <div className="flex items-center space-x-2">
-                  <input
-                    type="checkbox"
-                    id="pagamentoQuinzenalCheck"
-                    checked={pagamentoQuinzenal}
-                    onChange={(e) => setPagamentoQuinzenal(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <label htmlFor="pagamentoQuinzenalCheck" className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 text-slate-700 dark:text-slate-300">
-                    Cliente possui pagamento quinzenal (exceção na previsão de recebimento)
-                  </label>
+                <div className="flex flex-col gap-3 md:col-span-2 border-t border-slate-100 dark:border-slate-800/80 pt-4 mt-2">
+                  <div className="flex items-center space-x-2">
+                    <input
+                      type="checkbox"
+                      id="pagamentoQuinzenalCheck"
+                      checked={pagamentoQuinzenal}
+                      onChange={(e) => setPagamentoQuinzenal(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                    />
+                    <label htmlFor="pagamentoQuinzenalCheck" className="text-sm font-semibold leading-none cursor-pointer text-slate-700 dark:text-slate-300">
+                      Cliente possui faturamento quinzenal (exceção na previsão de recebimento)
+                    </label>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    <input
+                      type="checkbox"
+                      id="vencimentoIgualPrevisaoCheck"
+                      checked={vencimentoIgualPrevisao}
+                      onChange={(e) => setVencimentoIgualPrevisao(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                    />
+                    <label htmlFor="vencimentoIgualPrevisaoCheck" className="text-sm font-bold leading-none cursor-pointer text-slate-700 dark:text-indigo-600 dark:text-indigo-400">
+                      Marcar vencimento igual à previsão de pagamento (recebimento)
+                    </label>
+                  </div>
                 </div>
 
                 <div className="md:col-span-2">

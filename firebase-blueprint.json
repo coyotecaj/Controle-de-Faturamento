@@ -238,6 +238,52 @@
         "ativo": { "type": "integer" }
       },
       "required": ["username"]
+    },
+    "infracao": {
+      "title": "Infração",
+      "description": "Historial de infrações cometidas por motoristas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "motorista_id": { "type": "string" },
+        "motorista_nome": { "type": "string" },
+        "cm": { "type": "string" },
+        "placas_carretas": { "type": "string" },
+        "valor": { "type": "number" },
+        "data_infracao": { "type": "string" },
+        "observacao": { "type": "string" },
+        "pdf_url": { "type": "string" },
+        "pdf_drive_id": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["motorista_id", "motorista_nome", "valor"]
+    },
+    "grupo_economico": {
+      "title": "Grupo Econômico",
+      "description": "Agrupamento de CNPJs de clientes para fins de exibição em relatórios e dashboard",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID do grupo" },
+        "nome": { "type": "string", "description": "Nome do grupo econômico" },
+        "cnpjs": { "type": "string", "description": "JSON array de CNPJs e razões sociais vinculadas" },
+        "ativo": { "type": "boolean", "description": "Se o grupo está ativo" },
+        "observacoes": { "type": "string", "description": "Observações adicionais" },
+        "criadoEm": { "type": "string", "description": "Timestamp de criação" },
+        "atualizadoEm": { "type": "string", "description": "Timestamp de atualização" },
+        "criadoPor": { "type": "string", "description": "Usuário criador" }
+      },
+      "required": ["nome"]
+    },
+    "filial_registro": {
+      "title": "Filial",
+      "description": "Cadastro dinâmico de filiais da empresa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID da filial" },
+        "nome": { "type": "string", "description": "Nome da filial" },
+        "ativo": { "type": "boolean", "description": "Indica se a filial está ativa" }
+      },
+      "required": ["nome"]
     }
   },
   "firestore": {
@@ -287,7 +333,7 @@
     },
     "destinatarios_relatorios_email": {
       "schema": "destinatarios_relatorios_email",
-      "description": "Destinatários ativos de relatórios diários de faturamento"
+      "description": "Destinatários activos de relatórios diários de faturamento"
     },
     "relatorios_enviados_log": {
       "schema": "relatorios_enviados_log",
@@ -296,6 +342,18 @@
     "usuarios_sistema": {
       "schema": "usuarios_sistema",
       "description": "Tabela de credenciais e permissões detalhadas dos usuários do sistema"
+    },
+    "infracoes": {
+      "schema": "infracao",
+      "description": "Cadastro e controle de infrações de trânsito dos motoristas"
+    },
+    "grupos_economicos": {
+      "schema": "grupo_economico",
+      "description": "Coleção de agrupamentos de CNPJs para exibição analítica"
+    },
+    "filiais": {
+      "schema": "filial_registro",
+      "description": "Lista de filiais cadastradas para faturamento e motoristas"
     }
   }
 }

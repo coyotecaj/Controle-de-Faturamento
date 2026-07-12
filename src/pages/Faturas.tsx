@@ -17,6 +17,7 @@ import {
   Settings,
   TrendingUp,
   Building,
+  FileDown,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { format, isPast, isToday, addDays, isBefore } from "date-fns";
@@ -27,6 +28,7 @@ import {
   cn,
 } from "../lib/utils";
 import { useAuth } from "../components/AuthContext";
+import { FaturasPdfModal } from "../components/FaturasPdfModal";
 
 interface ViagemFatura {
   id: number;
@@ -96,12 +98,12 @@ const formatBRL = (val: number) => {
 const getValueFontSizeClass = (valueStr: string) => {
   const len = valueStr.length;
   if (len > 14) {
-    return "text-base sm:text-lg md:text-xl xl:text-xl min-[1440px]:text-lg min-[1600px]:text-xl 2xl:text-2xl font-black";
+    return "text-xs min-[380px]:text-sm sm:text-lg md:text-xl xl:text-[10px] min-[1350px]:text-xs min-[1480px]:text-sm min-[1650px]:text-base min-[1750px]:text-lg 2xl:text-xl font-black";
   }
   if (len > 10) {
-    return "text-lg sm:text-xl md:text-2xl xl:text-2xl min-[1440px]:text-xl min-[1600px]:text-2xl 2xl:text-3xl font-black";
+    return "text-sm min-[380px]:text-base sm:text-xl md:text-2xl xl:text-[11px] min-[1350px]:text-xs min-[1480px]:text-sm min-[1650px]:text-lg min-[1750px]:text-xl 2xl:text-2xl font-black";
   }
-  return "text-xl sm:text-2xl md:text-3xl xl:text-3xl min-[1440px]:text-2xl min-[1600px]:text-3xl 2xl:text-4xl font-black";
+  return "text-base min-[380px]:text-lg sm:text-2xl md:text-3xl xl:text-xs min-[1350px]:text-sm min-[1480px]:text-base min-[1650px]:text-xl min-[1750px]:text-2xl 2xl:text-3xl font-black";
 };
 
 export function Faturas() {
@@ -110,6 +112,7 @@ export function Faturas() {
   // Reopen states
   const [showReopenModal, setShowReopenModal] = useState(false);
   const [reopenPassword, setReopenPassword] = useState("");
+  const [showPdfModal, setShowPdfModal] = useState(false);
   const [reopenError, setReopenError] = useState("");
   const [reopenLoading, setReopenLoading] = useState(false);
 
@@ -138,6 +141,10 @@ export function Faturas() {
   // Data de recebimento editing
   const [isConfiguringDataRecebimento, setIsConfiguringDataRecebimento] = useState(false);
   const [newDataRecebimento, setNewDataRecebimento] = useState("");
+
+  // Vencimento editing
+  const [isConfiguringVencimento, setIsConfiguringVencimento] = useState(false);
+  const [newVencimento, setNewVencimento] = useState("");
 
   // Data de pagamento editing
   const [isConfiguringDataPagamento, setIsConfiguringDataPagamento] = useState(false);
@@ -437,6 +444,34 @@ export function Faturas() {
     .catch(console.error);
   };
 
+  const handleSaveVencimento = (id: number) => {
+    fetch(`/api/viagens/${id}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        ...selectedFatura,
+        vencimento: newVencimento,
+        motivo_alteracao: "Alteração manual da data de vencimento"
+      })
+    })
+    .then((res) => {
+      if (res.ok) {
+        fetchFaturas();
+        setSelectedFatura((prev) => {
+          if (!prev) return null;
+          return {
+            ...prev,
+            vencimento: newVencimento
+          };
+        });
+        setIsConfiguringVencimento(false);
+      }
+    })
+    .catch(console.error);
+  };
+
   const isDateInPeriod = (targetDate: string) => {
     if (!targetDate) {
       return periodFilter === "Todo o Período";
@@ -628,7 +663,14 @@ export function Faturas() {
             Controle de pagamentos de clientes, pendências e acompanhamento.
           </p>
         </div>
-        <div className="mt-4 sm:mt-0 w-full sm:w-auto">
+        <div className="mt-4 sm:mt-0 w-full sm:w-auto flex flex-col sm:flex-row gap-2">
+          <button
+            onClick={() => setShowPdfModal(true)}
+            className="inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 px-5 py-2.5 text-sm font-bold text-slate-700 dark:text-slate-300 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 w-full sm:w-auto transition-colors cursor-pointer"
+          >
+            <FileDown className="-ml-1 mr-2 h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+            Exportar PDF
+          </button>
           <Link target="_self"
             to="/viagens/nova"
             className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 w-full sm:w-auto transition-colors"
@@ -639,7 +681,7 @@ export function Faturas() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 min-[1440px]:grid-cols-6">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-6 xl:p-4 2xl:p-6 shadow-sm border border-slate-200 dark:border-slate-700 box-border flex flex-col justify-between overflow-visible min-w-0 transition-all">
           <div className="flex items-start justify-between mb-2">
             <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center shrink-0">
@@ -1350,24 +1392,49 @@ export function Faturas() {
                       Vencimento
                     </span>
                   </div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center">
-                    {(() => {
-                      if (!selectedFatura.vencimento) return "-";
-                      try {
-                        const d = new Date(selectedFatura.vencimento + "T12:00:00");
-                        if (isNaN(d.getTime())) return "-";
-                        return format(d, "dd/MM/yyyy");
-                      } catch (e) {
-                        return "-";
-                      }
-                    })()}
-                    {isVencido(selectedFatura.vencimento) &&
-                      selectedFatura.status !== "PAGO" && (
-                        <span className="ml-2 inline-flex items-center rounded-md bg-red-50 dark:bg-red-500/10 px-1.5 py-0.5 text-[10px] font-bold text-red-700 ring-1 ring-inset ring-red-600/10">
-                          VENCIDO
-                        </span>
-                      )}
+                  <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
+                    <div className="flex items-center">
+                      {(() => {
+                        if (!selectedFatura.vencimento) return "-";
+                        try {
+                          const d = new Date(selectedFatura.vencimento + "T12:00:00");
+                          if (isNaN(d.getTime())) return "-";
+                          return format(d, "dd/MM/yyyy");
+                        } catch (e) {
+                          return "-";
+                        }
+                      })()}
+                      {isVencido(selectedFatura.vencimento) &&
+                        selectedFatura.status !== "PAGO" && (
+                          <span className="ml-2 inline-flex items-center rounded-md bg-red-50 dark:bg-red-500/10 px-1.5 py-0.5 text-[10px] font-bold text-red-700 ring-1 ring-inset ring-red-600/10">
+                            VENCIDO
+                          </span>
+                        )}
+                    </div>
+                    {selectedFatura.status !== "PAGO" && selectedFatura.status !== "RETIDO" && !isConfiguringVencimento && (
+                      <button
+                        onClick={() => {
+                          setNewVencimento(selectedFatura.vencimento ? selectedFatura.vencimento.split("T")[0] : new Date().toISOString().split("T")[0]);
+                          setIsConfiguringVencimento(true);
+                        }}
+                        className="text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer ml-2"
+                      >
+                        <Calendar className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
+                  {selectedFatura.status !== "PAGO" && selectedFatura.status !== "RETIDO" && isConfiguringVencimento && (
+                    <div className="flex items-center gap-1.5 mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/60">
+                      <input
+                        type="date"
+                        value={newVencimento}
+                        onChange={(e) => setNewVencimento(e.target.value)}
+                        className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs p-1.5 font-normal flex-1"
+                      />
+                      <button onClick={() => handleSaveVencimento(selectedFatura.id)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-850 shrink-0" title="Salvar"><CheckCircle className="h-4 w-4" /></button>
+                      <button onClick={() => setIsConfiguringVencimento(false)} className="text-rose-600 hover:text-rose-800 cursor-pointer p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-850 shrink-0" title="Cancelar"><X className="h-4 w-4" /></button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm">
@@ -2417,6 +2484,18 @@ export function Faturas() {
           </div>
         </div>
       )}
+
+      <FaturasPdfModal
+        isOpen={showPdfModal}
+        onClose={() => setShowPdfModal(false)}
+        faturas={faturas}
+        initialFilters={{
+          periodFilter,
+          startDate,
+          endDate,
+          dateType,
+        }}
+      />
     </div>
   );
 }

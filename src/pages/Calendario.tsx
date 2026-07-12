@@ -21,8 +21,12 @@ import {
   CheckCircle2,
   AlertCircle,
   Filter,
+  FileDown,
+  Printer,
 } from "lucide-react";
-import { formatCurrency } from "../lib/utils";
+import { formatCurrency, formatCNPJ } from "../lib/utils";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 
 interface CalendarioViagem {
   id: number;
@@ -31,12 +35,14 @@ interface CalendarioViagem {
   cte: string;
   cliente_id: number;
   cliente_nome?: string;
+  cliente_cnpj?: string;
   value: number;
   status: string;
-  situacao: "Pago" | "Pendente" | "Atrasado";
+  situacao: "Pago" | "Pendente" | "Atrasado" | "Retido";
   data_pagamento?: string;
   antecipado?: number;
   data_antecipacao?: string;
+  data_emissao_cte?: string;
 }
 
 export function Calendario() {
@@ -44,9 +50,9 @@ export function Calendario() {
   const [recebimentos, setRecebimentos] = useState<CalendarioViagem[]>([]);
   const [selectedDate, setSelectedDate] = useState<Date | null>(new Date());
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<"vencimento" | "pagamento">("vencimento");
+  const [viewMode, setViewMode] = useState<"vencimento" | "previsao" | "pagamento">("vencimento");
   const [selectedClienteId, setSelectedClienteId] = useState<number | null>(null);
-  const [filterSituacao, setFilterSituacao] = useState<"TODOS" | "PAGO" | "PENDENTE" | "ATRASADA">("TODOS");
+  const [filterSituacao, setFilterSituacao] = useState<"TODOS" | "PAGO" | "PENDENTE" | "ATRASADA" | "RETIDO">("TODOS");
 
   useEffect(() => {
     fetch("/api/calendario")
@@ -67,6 +73,148 @@ export function Calendario() {
     const today = new Date();
     setCurrentDate(today);
     setSelectedDate(today);
+  };
+
+  const handleGenerateDayPdf = () => {
+    if (!selectedDate || !selectedDateStr) return;
+
+    // Filter non-excluded elements whose Previsão de Recebimento matches selectedDateStr
+    const itemsForPdf = recebimentos.filter((item) => {
+      const itemDate = item.date ? item.date.split("T")[0].split(" ")[0] : "";
+      return itemDate === selectedDateStr;
+    });
+
+    if (itemsForPdf.length === 0) {
+      alert("Não há recebimentos previstos para esta data.");
+      return;
+    }
+
+    // Sort by client name
+    itemsForPdf.sort((a, b) => {
+      const nameA = a.cliente_nome || "";
+      const nameB = b.cliente_nome || "";
+      return nameA.localeCompare(nameB);
+    });
+
+    const doc = new jsPDF({
+      orientation: "portrait",
+      unit: "mm",
+      format: "a4",
+    });
+
+    const formattedDate = format(selectedDate, "dd/MM/yyyy");
+    const nowFormatted = new Date().toLocaleString("pt-BR");
+
+    // Decorative top line (indigo)
+    doc.setFillColor(79, 70, 229);
+    doc.rect(14, 10, 182, 3, "F");
+
+    // Title and metadata
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(16);
+    doc.setTextColor(15, 23, 42);
+    doc.text("RELAÇÃO DE RECEBIMENTOS POR DIA", 14, 21);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Previsões de Recebimento para a data selecionada: ${formattedDate}`, 14, 26);
+    doc.text(`Relatório gerado em: ${nowFormatted}`, 14, 30);
+
+    // Summary Box
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, 34, 182, 18, 2, 2, "F");
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(14, 34, 182, 18, 2, 2, "D");
+
+    const totalValue = itemsForPdf.reduce((sum, item) => sum + item.value, 0);
+    const totalClients = new Set(itemsForPdf.map((item) => item.cliente_id)).size;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text("RESUMO DOS RECEBIMENTOS:", 18, 39);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `• Data: ${formattedDate}   • Clientes: ${totalClients}   • Total de Documentos: ${itemsForPdf.length}   • Valor Total Geral: ${formatCurrency(totalValue)}`,
+      18,
+      45
+    );
+
+    // Build Table
+    const tableBody = itemsForPdf.map((item) => {
+      const cnpjFormatted = item.cliente_cnpj ? formatCNPJ(item.cliente_cnpj) : "-";
+      const statusText = item.status === "PAGO" ? "Pago" : item.situacao;
+      return [
+        item.cliente_nome || "Não Informado",
+        cnpjFormatted,
+        item.nota_fiscal || "-",
+        item.cte || "-",
+        statusText,
+        formatCurrency(item.value),
+      ];
+    });
+
+    autoTable(doc, {
+      startY: 58,
+      head: [[
+        { content: "Cliente", styles: { halign: "left" } },
+        { content: "CNPJ", styles: { halign: "left" } },
+        { content: "NF", styles: { halign: "center" } },
+        { content: "CT-e", styles: { halign: "center" } },
+        { content: "Situação", styles: { halign: "center" } },
+        { content: "Valor", styles: { halign: "right" } }
+      ]],
+      body: tableBody,
+      theme: "striped",
+      headStyles: {
+        fillColor: [15, 23, 42],
+        textColor: [255, 255, 255],
+        fontStyle: "bold",
+        fontSize: 8.5,
+        cellPadding: 3,
+      },
+      bodyStyles: {
+        fontSize: 8,
+        cellPadding: 2.5,
+        textColor: [51, 65, 85],
+      },
+      columnStyles: {
+        0: { cellWidth: 50, fontStyle: "bold" },
+        1: { cellWidth: 32 },
+        2: { cellWidth: 20, halign: "center" },
+        3: { cellWidth: 20, halign: "center" },
+        4: { cellWidth: 22, halign: "center" },
+        5: { cellWidth: 32, halign: "right", fontStyle: "bold" },
+      },
+      foot: [[
+        { content: "TOTAL GERAL", colSpan: 5, styles: { halign: "left" } },
+        { content: formatCurrency(totalValue), styles: { halign: "right" } }
+      ]],
+      footStyles: {
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+        fontStyle: "bold",
+        fontSize: 9,
+        cellPadding: 3,
+      },
+      margin: { left: 14, right: 14 },
+      didDrawPage: (data) => {
+        const pageHeight = doc.internal.pageSize.getHeight();
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text(`Relação de Recebimentos por Dia - Data de Previsão: ${formattedDate}`, 14, pageHeight - 8);
+        const pageString = `Página ${doc.getNumberOfPages()}`;
+        doc.text(pageString, 210 - 14 - doc.getTextWidth(pageString), pageHeight - 8);
+      },
+    });
+
+    const cleanFileName = `Recebimentos_${selectedDateStr.replace(/-/g, "_")}.pdf`;
+    doc.save(cleanFileName);
   };
 
   const monthStart = startOfMonth(currentDate);
@@ -94,11 +242,39 @@ export function Calendario() {
   // 2. Filter and map recebimentos based on filters and viewMode
   const processedRecebimentos = recebimentos
     .map((item) => {
-      // If viewMode is payment OR situation filter is explicitly "PAGO"/Paid, place paid items on their actual payment date!
-      const usePaymentDate = viewMode === "pagamento" || (filterSituacao === "PAGO" && item.status === "PAGO");
+      // Pick target calendar date based on viewMode
+      let calendarDate = item.date; // default to previsao
+      if (viewMode === "vencimento") {
+        calendarDate = item.vencimento || item.date;
+      } else if (viewMode === "pagamento") {
+        calendarDate = item.data_pagamento || item.date;
+      }
+
+      // Clean up date string to YYYY-MM-DD to avoid timezone/time matching issues
+      if (calendarDate && typeof calendarDate === "string") {
+        calendarDate = calendarDate.split("T")[0].split(" ")[0];
+      }
+
+      // Recalculate situation based on the selected date type
+      const todayStr = new Date().toISOString().split("T")[0];
+      let situacao = item.situacao;
+      if (item.status === "PAGO") {
+        situacao = "Pago";
+      } else if (item.status === "RETIDO") {
+        situacao = "Retido";
+      } else {
+        const targetDate = calendarDate || "";
+        if (targetDate && targetDate < todayStr) {
+          situacao = "Atrasado";
+        } else {
+          situacao = "Pendente";
+        }
+      }
+
       return {
         ...item,
-        calendarDate: usePaymentDate ? (item.data_pagamento || item.date) : item.date,
+        calendarDate,
+        situacao,
       };
     })
     .filter((item) => {
@@ -112,11 +288,12 @@ export function Calendario() {
         return item.status === "PAGO";
       }
 
-      // Filter by Situation in Vencimento Mode
-      if (viewMode === "vencimento") {
+      // Filter by Situation in Vencimento or Previsao Mode
+      if (viewMode === "vencimento" || viewMode === "previsao") {
         if (filterSituacao === "PAGO" && item.status !== "PAGO") return false;
         if (filterSituacao === "PENDENTE" && item.situacao !== "Pendente") return false;
         if (filterSituacao === "ATRASADA" && item.situacao !== "Atrasado") return false;
+        if (filterSituacao === "RETIDO" && item.situacao !== "Retido") return false;
       }
 
       return true;
@@ -146,12 +323,14 @@ export function Calendario() {
     Pago: "text-emerald-600 bg-emerald-50 border-emerald-100",
     Pendente: "text-amber-600 bg-amber-50 border-amber-100",
     Atrasado: "text-red-600 bg-red-50 border-red-100",
+    Retido: "text-rose-600 bg-rose-50 border-rose-100 dark:text-rose-400 dark:bg-rose-950/30 dark:border-rose-900/50",
   };
 
   const situacaoIcons = {
     Pago: <CheckCircle2 className="w-4 h-4 text-emerald-600" />,
     Pendente: <Clock className="w-4 h-4 text-amber-600" />,
     Atrasado: <AlertCircle className="w-4 h-4 text-red-600" />,
+    Retido: <AlertCircle className="w-4 h-4 text-rose-600" />,
   };
 
   return (
@@ -160,7 +339,7 @@ export function Calendario() {
         <div>
           <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <CalendarIcon className="w-6 h-6 text-indigo-600" />
-            Calendário de Recebimentos
+            Cronograma de Recebimentos
           </h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium mt-1">
             Visão geral de vencimentos e pagamentos
@@ -197,42 +376,26 @@ export function Calendario() {
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
           <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center gap-1">
             <Filter className="w-3.5 h-3.5 text-indigo-500" />
-            Visualizar por:
+            Filtros do Calendário
           </span>
-          
-          <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl border border-slate-200/50 dark:border-slate-700/50">
-            <button
-              onClick={() => {
-                setViewMode("vencimento");
-                setFilterSituacao("TODOS");
-              }}
-              className={`px-4 py-2 rounded-xl text-xs font-bold tracking-tight transition-all flex items-center gap-2 ${
-                viewMode === "vencimento"
-                  ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm border border-slate-200/50 dark:border-slate-700/50"
-                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
-              }`}
-            >
-              <CalendarIcon className={`w-3.5 h-3.5 ${viewMode === "vencimento" ? "text-indigo-500 animate-pulse" : ""}`} />
-              Dias Previstos (Vencimento)
-            </button>
-            <button
-              onClick={() => {
-                setViewMode("pagamento");
-                setFilterSituacao("PAGO");
-              }}
-              className={`px-4 py-2 rounded-xl text-xs font-bold tracking-tight transition-all flex items-center gap-2 ${
-                viewMode === "pagamento"
-                  ? "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm border border-slate-200/50 dark:border-slate-700/50"
-                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
-              }`}
-            >
-              <CheckCircle2 className={`w-3.5 h-3.5 ${viewMode === "pagamento" ? "text-emerald-500 animate-pulse" : ""}`} />
-              Dias Reais de Pagamento
-            </button>
-          </div>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Visão:
+            </span>
+            <select
+              value={viewMode}
+              onChange={(e) => setViewMode(e.target.value as any)}
+              className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
+            >
+              <option value="vencimento">Vencimento Original (Diário)</option>
+              <option value="previsao">Previsão de Recebimento</option>
+              <option value="pagamento">Data de Pagamento</option>
+            </select>
+          </div>
+
           <div className="flex items-center gap-2">
             <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500">
               Cliente:
@@ -251,7 +414,7 @@ export function Calendario() {
             </select>
           </div>
 
-          {viewMode === "vencimento" && (
+          {(viewMode === "vencimento" || viewMode === "previsao") && (
             <div className="flex items-center gap-2">
               <span className="text-xs font-black uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 Situação:
@@ -265,6 +428,7 @@ export function Calendario() {
                 <option value="PAGO">Pagas</option>
                 <option value="PENDENTE">Pendentes</option>
                 <option value="ATRASADA">Atrasadas</option>
+                <option value="RETIDO">Retidas</option>
               </select>
             </div>
           )}
@@ -310,12 +474,17 @@ export function Calendario() {
                 groupedRecebimentos[dateKey].some(
                   (i) => i.situacao === "Atrasado",
                 );
+              const hasRetido =
+                hasItems &&
+                groupedRecebimentos[dateKey].some(
+                  (i) => i.situacao === "Retido",
+                );
               const hasPendente =
                 hasItems &&
                 groupedRecebimentos[dateKey].some(
                   (i) => i.situacao === "Pendente",
                 );
-              const statusDotClass = hasAtrasado
+              const statusDotClass = hasAtrasado || hasRetido
                 ? "bg-red-500"
                 : hasPendente
                   ? "bg-amber-500"
@@ -376,24 +545,39 @@ export function Calendario() {
         {/* Sidebar details */}
         <div className="w-full lg:w-96 flex flex-col bg-slate-50 dark:bg-slate-800/50 shrink-0 border-t lg:border-t-0 border-slate-200 dark:border-slate-700">
           <div className="p-5 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0">
-            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 capitalize">
-              {selectedDate
-                ? format(selectedDate, "dd 'de' MMMM", { locale: ptBR })
-                : "Selecione um dia"}
-            </h3>
-            {selectedDateStr && groupedRecebimentos[selectedDateStr] && (
-              <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-1">
-                Total:{" "}
-                <span className="text-indigo-600 font-bold">
-                  {formatCurrency(
-                    groupedRecebimentos[selectedDateStr].reduce(
-                      (a, b) => a + b.value,
-                      0,
-                    ),
-                  )}
-                </span>
-              </p>
-            )}
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 capitalize truncate">
+                  {selectedDate
+                    ? format(selectedDate, "dd 'de' MMMM", { locale: ptBR })
+                    : "Selecione um dia"}
+                </h3>
+                {selectedDateStr && (
+                  <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-1">
+                    Total:{" "}
+                    <span className="text-indigo-600 font-bold">
+                      {formatCurrency(
+                        recebimentos
+                          .filter((item) => {
+                            const itemDate = item.date ? item.date.split("T")[0].split(" ")[0] : "";
+                            return itemDate === selectedDateStr;
+                          })
+                          .reduce((sum, item) => sum + item.value, 0)
+                      )}
+                    </span>
+                  </p>
+                )}
+              </div>
+              {selectedDateStr && (
+                <button
+                  onClick={handleGenerateDayPdf}
+                  title="Exportar Clientes e Recebimentos do Dia para PDF"
+                  className="inline-flex items-center justify-center p-2.5 text-white bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-700 rounded-xl transition-colors cursor-pointer shrink-0 shadow-sm"
+                >
+                  <FileDown className="w-5 h-5" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-5 lg:max-h-[680px]">
@@ -440,7 +624,7 @@ export function Calendario() {
                           className={`px-2 py-1 flex items-center gap-1.5 rounded-md border text-xs font-bold ${situacaoColors[item.situacao]}`}
                         >
                           {situacaoIcons[item.situacao]}
-                          {item.situacao}
+                          {item.situacao === "Retido" ? "RETIDO" : item.situacao}
                         </div>
                         {item.status === "PAGO" && item.data_pagamento && (
                           <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tracking-wide">
@@ -466,9 +650,30 @@ export function Calendario() {
                       </div>
                     )}
                     {item.cte && (
-                      <div className="bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-100 dark:border-slate-700/50 text-xs font-semibold text-slate-600 dark:text-slate-300 flex justify-between">
-                        <span>CT-e</span>
-                        <span>{item.cte}</span>
+                      <div className="bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-lg border border-slate-100 dark:border-slate-700/50 text-xs font-semibold text-slate-600 dark:text-slate-300 flex flex-col gap-1.5">
+                        <div className="flex justify-between">
+                          <span>CT-e</span>
+                          <span className="font-bold">{item.cte}</span>
+                        </div>
+                        {item.data_emissao_cte && (
+                          <div className="flex justify-between text-[11px] text-slate-400 dark:text-slate-500 font-medium pt-1.5 border-t border-slate-100 dark:border-slate-800/50">
+                            <span>Emissão</span>
+                            <span>
+                              {(() => {
+                                try {
+                                  const cleanDate = item.data_emissao_cte.split("T")[0].split(" ")[0];
+                                  const parts = cleanDate.split("-");
+                                  if (parts.length === 3) {
+                                    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+                                  }
+                                  return item.data_emissao_cte;
+                                } catch (e) {
+                                  return item.data_emissao_cte;
+                                }
+                              })()}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                     {item.antecipado === 1 && (

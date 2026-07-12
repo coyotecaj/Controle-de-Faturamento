@@ -1,11 +1,133 @@
 import Database from 'better-sqlite3';
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, getDocs, doc, setDoc, deleteDoc, setLogLevel } from "firebase/firestore";
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  setDoc, 
+  deleteDoc, 
+  setLogLevel, 
+  onSnapshot,
+  writeBatch,
+  getDocs
+} from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
+import fs from 'fs';
 
-// Initialize in-memory SQLite database.
-// It resides purely in RAM - no local physical files or local persistent storage.
-const db = new Database(':memory:');
+let rawDb: Database.Database;
+
+function deleteDatabaseFiles() {
+  const filesToDelete = ['database.sqlite', 'database.sqlite-journal', 'database.sqlite-wal', 'database.sqlite-shm'];
+  for (const file of filesToDelete) {
+    try {
+      if (fs.existsSync(file)) {
+        fs.unlinkSync(file);
+        console.log(`Deleted SQLite file: ${file}`);
+      }
+    } catch (err) {
+      console.error(`Failed to delete cache file ${file}:`, err);
+    }
+  }
+}
+
+function connectRawDb() {
+  try {
+    rawDb = new Database('database.sqlite');
+    rawDb.pragma('foreign_keys = ON');
+  } catch (err: any) {
+    console.error("Failed to connect to SQLite database. Checking for corruption...", err);
+    const errMsg = String(err?.message || err).toLowerCase();
+    if (errMsg.includes("malformed") || errMsg.includes("unsupported file format") || errMsg.includes("unsupported")) {
+      console.warn("Detected corrupted or unsupported SQLite file on startup! Deleting and recreating...");
+      deleteDatabaseFiles();
+      rawDb = new Database('database.sqlite');
+      rawDb.pragma('foreign_keys = ON');
+    } else {
+      throw err;
+    }
+  }
+}
+
+function handleDatabaseCorruption(err: any): boolean {
+  const errMsg = String(err?.message || err).toLowerCase();
+  if (
+    errMsg.includes("malformed") || 
+    errMsg.includes("database disk image is malformed") || 
+    errMsg.includes("unsupported file format") || 
+    errMsg.includes("unsupported")
+  ) {
+    console.error("⚠️ CRITICAL: SQLite database disk image is malformed or unsupported! Attempting self-healing recovery...", err);
+    try {
+      rawDb.close();
+    } catch (closeErr) {
+      console.error("Error closing corrupted database:", closeErr);
+    }
+
+    deleteDatabaseFiles();
+
+    try {
+      connectRawDb();
+      console.log("Successfully recreated fresh SQLite database in self-healing.");
+      
+      console.log("Triggering initDb() to rebuild database schema and restore data from Firestore...");
+      initDb().then(() => {
+        console.log("Database schema successfully restored from Firestore during self-healing!");
+      }).catch(initErr => {
+        console.error("Failed to re-initialize SQLite schema during self-healing:", initErr);
+      });
+      
+      return true;
+    } catch (recreateErr) {
+      console.error("Critical failure during database self-healing recreation:", recreateErr);
+    }
+  }
+  return false;
+}
+
+// Initial connection
+connectRawDb();
+
+// Initialize persistent local SQLite database cache.
+// It uses a local file as a micro-cached fast localized query engine, synced to Firestore in background.
+const db = new Proxy({}, {
+  get(target, prop, receiver) {
+    const value = Reflect.get(rawDb, prop, rawDb);
+    if (typeof value === 'function') {
+      return function(this: any, ...args: any[]) {
+        try {
+          const res = value.apply(rawDb, args);
+          if (typeof res === 'function') {
+            return function(this: any, ...funcArgs: any[]) {
+              try {
+                return res.apply(this, funcArgs);
+              } catch (innerErr: any) {
+                if (handleDatabaseCorruption(innerErr)) {
+                  const newTxCreator = Reflect.get(rawDb, prop, rawDb);
+                  const newTx = newTxCreator.apply(rawDb, args);
+                  return newTx.apply(this, funcArgs);
+                }
+                throw innerErr;
+              }
+            };
+          }
+          return res;
+        } catch (err: any) {
+          if (handleDatabaseCorruption(err)) {
+            const newValue = Reflect.get(rawDb, prop, rawDb);
+            if (typeof newValue === 'function') {
+              return newValue.apply(rawDb, args);
+            }
+          }
+          throw err;
+        }
+      };
+    }
+    return value;
+  },
+  set(target, prop, value, receiver) {
+    return Reflect.set(rawDb, prop, value, rawDb);
+  }
+}) as any;
 
 // Initialize Firebase SDK
 const firebaseApp = initializeApp(firebaseConfig);
@@ -18,255 +140,372 @@ const firestoreDb = getFirestore(firebaseApp, (firebaseConfig as any).firestoreD
 // Enable foreign keys
 db.pragma('foreign_keys = ON');
 
-// Flag to disable up-syncing to Firestore during initial data pre-loading
+// Flag to disable up-syncing to Firestore during initial data pre-loading or backup imports
 let isPreloading = false;
 
 export function setIsPreloading(state: boolean) {
   isPreloading = state;
+  try {
+    db.prepare("UPDATE _sync_state SET disabled = ?").run(state ? 1 : 0);
+  } catch (err) {
+    // Might fail during initial database setup, which is fine
+  }
 }
 
-// Set of tables that have been successfully preloaded from Firestore to ensure we don't wipe collections on start failures
+// Track table sync states
 export const preloadedTables = new Set<string>();
 
-// Queue and lock mechanism to serialize Firestore synchronization for each table
-const syncQueue: { [tableName: string]: { isSyncing: boolean; pending: boolean; timeout?: any } } = {};
+const monitoredTables = [
+  "usuarios_sistema",
+  "configuracao_relatorios_email",
+  "destinatarios_relatorios_email",
+  "relatorios_enviados_log",
+  "viagens",
+  "viagens_excluidas",
+  "produtos",
+  "motoristas",
+  "clientes",
+  "contatos_cliente",
+  "tarifas_br",
+  "faturas_receber",
+  "viagem_historico",
+  "historico_status",
+  "infracoes",
+  "alertas",
+  "grupos_economicos",
+  "filiais"
+];
 
 /**
- * Triggers background synchronization of an in-memory SQLite table to Firestore with a debounce.
+ * Triggers background synchronization of all table items as SAVE operations.
+ * Maintained for backward compatibility (e.g., used during backup restores).
  */
 export function triggerTableSync(tableName: string) {
-  if (isPreloading) return;
-
-  if (!syncQueue[tableName]) {
-    syncQueue[tableName] = { isSyncing: false, pending: false };
+  try {
+    const rows = db.prepare(`SELECT id FROM ${tableName}`).all() as { id: any }[];
+    db.transaction(() => {
+      for (const row of rows) {
+        db.prepare(`
+          INSERT OR REPLACE INTO _sync_queue (table_name, record_id, operation) 
+          VALUES (?, ?, 'SAVE')
+        `).run(tableName, String(row.id));
+      }
+    })();
+    console.log(`[Firebase Compatibility Sync] Queued full table sync for "${tableName}" (${rows.length} rows).`);
+  } catch (err) {
+    console.error(`[Firebase Compatibility Sync Error] Failed queueing table sync for "${tableName}":`, err);
   }
+}
 
-  // Debouncing: If standard database writes happen in quick succession (e.g. loops or updates),
-  // we clear the previous timeout and schedule a single upload run 1 second after the last write.
-  if (syncQueue[tableName].timeout) {
-    clearTimeout(syncQueue[tableName].timeout);
+// Schema cache to filter out non-existent columns during snapshot sync
+const tableColumnsCache: Record<string, string[]> = {};
+
+function getValidColumnsForTable(tableName: string): string[] {
+  if (!tableColumnsCache[tableName]) {
+    try {
+      const info = db.prepare(`PRAGMA table_info(${tableName})`).all() as { name: string }[];
+      tableColumnsCache[tableName] = info.map(col => col.name);
+    } catch (err) {
+      console.error(`[Schema Error] Failed fetching columns for table ${tableName}:`, err);
+      return [];
+    }
   }
+  return tableColumnsCache[tableName];
+}
 
-  syncQueue[tableName].timeout = setTimeout(() => {
-    delete syncQueue[tableName].timeout;
+/**
+ * Subscribes to all monitored collections in Firestore in parallel.
+ * This establishes real-time synchronization from Firestore back down to the local SQLite database.
+ * The promise resolves when the initial snapshot for all tables has loaded and populated the RAM DB.
+ */
+async function subscribeToFirestore() {
+  console.log("[Firebase Replicator] Initializing real-time Firestore subscriptions in parallel...");
+  
+  const promises = monitoredTables.map((tableName) => {
+    return new Promise<void>((resolve) => {
+      let isFirst = true;
+      const colRef = collection(firestoreDb, tableName);
+      
+      onSnapshot(colRef, (snapshot) => {
+        // Temporarily disable SQLite-to-Firestore triggers during replication writes
+        db.prepare("UPDATE _sync_state SET disabled = 1").run();
+        // Disable foreign keys temporarily during replication writes to avoid parallel out-of-order reference checks failing
+        db.pragma('foreign_keys = OFF');
+        
+        try {
+          db.transaction(() => {
+            snapshot.docChanges().forEach((change) => {
+              const docId = change.doc.id;
+              const data = change.doc.data();
+              
+              if (change.type === "added" || change.type === "modified") {
+                const validCols = getValidColumnsForTable(tableName);
+                if (validCols.length === 0) return;
 
-    if (syncQueue[tableName].isSyncing) {
-      syncQueue[tableName].pending = true;
+                // Build a clean dictionary with only valid columns that exist in target SQLite table layout
+                const cleanDataObj: Record<string, any> = {};
+                
+                // Ensure 'id' is mapped and converted back to standard numeric ID if applicable
+                const numericDocId = isNaN(Number(docId)) ? docId : Number(docId);
+                cleanDataObj.id = data.hasOwnProperty("id") ? data.id : numericDocId;
+
+                for (const col of validCols) {
+                  if (col === "id") continue;
+                  if (data.hasOwnProperty(col)) {
+                    const val = data[col];
+                    if (typeof val === 'object' && val !== null) {
+                      cleanDataObj[col] = JSON.stringify(val);
+                    } else {
+                      cleanDataObj[col] = val;
+                    }
+                  }
+                }
+
+                const columns = Object.keys(cleanDataObj);
+                if (columns.length > 0) {
+                  const placeholders = columns.map(() => "?").join(", ");
+                  const updateString = columns.filter(col => col !== "id").map(col => `${col} = excluded.${col}`).join(", ");
+                  
+                  // Use robust ON CONFLICT DO UPDATE syntax to avoid clearing unspecified non-mutated columns to NULL
+                  const sql = updateString
+                    ? `INSERT INTO ${tableName} (${columns.join(", ")}) VALUES (${placeholders}) ON CONFLICT(id) DO UPDATE SET ${updateString}`
+                    : `INSERT OR IGNORE INTO ${tableName} (${columns.join(", ")}) VALUES (${placeholders})`;
+                  
+                  const values = columns.map(col => cleanDataObj[col]);
+                  try {
+                    db.prepare(sql).run(...values);
+                  } catch (err) {
+                    console.error(`[Replicator Error] Failed updating SQLite table "${tableName}" doc "${docId}":`, err);
+                  }
+                }
+              } else if (change.type === "removed") {
+                const numericDocId = isNaN(Number(docId)) ? null : Number(docId);
+                try {
+                  if (numericDocId !== null) {
+                    db.prepare(`DELETE FROM ${tableName} WHERE id = ? OR id = ?`).run(numericDocId, docId);
+                  } else {
+                    db.prepare(`DELETE FROM ${tableName} WHERE id = ?`).run(docId);
+                  }
+                } catch (err) {
+                  console.error(`[Replicator Error] Failed deleting row from SQLite table "${tableName}" doc "${docId}":`, err);
+                }
+              }
+            });
+          })();
+          
+          if (isFirst) {
+            console.log(`[Firebase Replicator] Table "${tableName}" preloaded successfully: ${snapshot.size} records.`);
+          }
+          preloadedTables.add(tableName);
+        } catch (err) {
+          console.error(`[Replicator Error] Critical error processing sync changes for "${tableName}":`, err);
+        } finally {
+          // Re-enable foreign keys and local triggers
+          db.pragma('foreign_keys = ON');
+          db.prepare("UPDATE _sync_state SET disabled = 0").run();
+        }
+        
+        if (isFirst) {
+          isFirst = false;
+          resolve();
+        }
+      }, (error) => {
+        console.error(`[Replicator Error] Firestore subscription error for "${tableName}":`, error);
+        if (isFirst) {
+          isFirst = false;
+          resolve(); // Resolve on error so startup isn't blocked completely
+        }
+      });
+    });
+  });
+  
+  await Promise.all(promises);
+  console.log("[Firebase Replicator] All tables synchronized and listening for live updates!");
+}
+
+/**
+ * Clears selected Firestore collections securely in atomic chunks of 500 documents.
+ * This ensures resets or backup restorations wipe outdated Firestore data completely
+ * before loading clean records, avoiding obsolete record reappearances or merges across multi-user devices.
+ */
+export async function clearFirestoreCollections(tables: string[]) {
+  console.log(`[Firebase Cleanup] Clearing Firestore collections: ${tables.join(", ")}...`);
+  for (const table of tables) {
+    try {
+      const colRef = collection(firestoreDb, table);
+      const snapshot = await getDocs(colRef);
+      if (snapshot.size === 0) {
+        console.log(`[Firebase Cleanup] Collection "${table}" is already empty.`);
+        continue;
+      }
+      
+      let batch = writeBatch(firestoreDb);
+      let count = 0;
+      
+      for (const snapshotDoc of snapshot.docs) {
+        batch.delete(snapshotDoc.ref);
+        count++;
+        if (count >= 500) {
+          await batch.commit();
+          batch = writeBatch(firestoreDb);
+          count = 0;
+        }
+      }
+      if (count > 0) {
+        await batch.commit();
+      }
+      console.log(`[Firebase Cleanup] Successfully cleared all ${snapshot.size} docs from live collection "${table}".`);
+    } catch (err) {
+      console.error(`[Firebase Cleanup Error] Failed to clear collection "${table}":`, err);
+    }
+  }
+}
+
+/**
+ * Initializes and increments SQLite's internal autoincrement sequence counters.
+ * Setting the starting sequence to Date.now() ensures that separate container
+ * instances/sessions generate globally unique, non-colliding integer IDs.
+ */
+function randomizeSequences() {
+  const timestampPrefix = Date.now();
+  console.log(`[Sequence Setup] Initializing SQLite sequences to prevent conflicts (base prefix: ${timestampPrefix})...`);
+  
+  for (const table of monitoredTables) {
+    try {
+      // Find current max ID in table
+      const row = db.prepare(`SELECT MAX(id) as maxId FROM ${table}`).get() as { maxId: number | null };
+      const currentMax = row?.maxId || 0;
+      
+      // Sequence must always be higher than existing rows and unique to this container's startup millisecond
+      const startSeq = Math.max(currentMax, timestampPrefix);
+      
+      db.prepare(`INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES (?, ?)`).run(table, startSeq);
+    } catch (e) {
+      console.error(`[Sequence Setup Error] Failed to set sequence for table "${table}":`, e);
+    }
+  }
+}
+
+export let firestoreQuotaExceeded = false;
+let syncWorkerDelayUntil = 0;
+let isProcessingQueue = false;
+
+export function getSyncStatus() {
+  let pendingCount = 0;
+  try {
+    const row = db.prepare("SELECT COUNT(*) as count FROM _sync_queue").get() as { count: number };
+    pendingCount = row?.count || 0;
+  } catch (err) {}
+  return {
+    quotaExceeded: firestoreQuotaExceeded,
+    pendingCount,
+    delayUntil: syncWorkerDelayUntil
+  };
+}
+
+/**
+ * Periodically processes the SQLite-to-Firestore replication queue.
+ * Performs fine-grained incremental updates on a tiny set of mutations.
+ */
+async function processSyncQueue() {
+  if (isProcessingQueue) return;
+  if (Date.now() < syncWorkerDelayUntil) return;
+  isProcessingQueue = true;
+  
+  try {
+    const pendingList = db.prepare("SELECT * FROM _sync_queue WHERE retry_count < 5 ORDER BY id ASC LIMIT 50").all() as any[];
+    if (pendingList.length === 0) {
+      isProcessingQueue = false;
       return;
     }
-
-    syncQueue[tableName].isSyncing = true;
-    executeTableSync(tableName);
-  }, 1000);
-}
-
-/**
- * Syncs all SQLite rows of a table to the corresponding Firestore collection in PARALLEL,
- * and deletes any Firestore documents that no longer exist in SQLite in PARALLEL.
- */
-async function executeTableSync(tableName: string) {
-  try {
-    const rows = db.prepare(`SELECT * FROM ${tableName}`).all() as any[];
-
-    // Fetch snapshot of current documents in Firestore
-    const colRef = collection(firestoreDb, tableName);
-    const snapshot = await getDocs(colRef);
-    const firestoreIds = new Set<string>();
-    snapshot.forEach(docSnap => {
-      firestoreIds.add(docSnap.id);
-    });
-
-    const activeIds = new Set<string>();
-
-    // Commit current active rows as documents in Firestore in parallel
-    const setPromises = rows.map(async (row) => {
-      const docId = String(row.id);
-      activeIds.add(docId);
-
-      const cleanData: any = {};
-      for (const [key, val] of Object.entries(row)) {
-        if (val !== undefined && val !== null) {
-          cleanData[key] = val;
-        }
-      }
-
-      await setDoc(doc(firestoreDb, tableName, docId), cleanData);
-    });
-
-    await Promise.all(setPromises);
-
-    const deletePromises: Promise<void>[] = [];
-    // ONLY delete orphaned documents if we have successfully preloaded this table's existing dataset.
-    // If table preloading failed or has never run, deleting other rows is a critical data loss bug.
-    if (preloadedTables.has(tableName)) {
-      for (const fId of firestoreIds) {
-        if (!activeIds.has(fId)) {
-          console.log(`[Firebase Sync] Deleting orphaned document "${fId}" in layout for table "${tableName}"...`);
-          deletePromises.push(deleteDoc(doc(firestoreDb, tableName, fId)));
-        }
-      }
-    } else {
-      console.warn(`[Firebase Sync Shield] Blocked potential data wipe: "${tableName}" has not been verified as preloaded successfully from Firestore. Skipping orphaned deletions.`);
-    }
-
-    await Promise.all(deletePromises);
-
-    console.log(`[Firebase Sync] Synchronized table "${tableName}" to Firestore: ${rows.length} rows.`);
-  } catch (err) {
-    console.error(`[Firebase Sync Error] Failed syncing table "${tableName}":`, err);
-  } finally {
-    if (syncQueue[tableName]) {
-      syncQueue[tableName].isSyncing = false;
-      if (syncQueue[tableName].pending) {
-        syncQueue[tableName].pending = false;
-        triggerTableSync(tableName);
-      }
-    }
-  }
-}
-
-/**
- * Parses modifying SQL statements to identify which tables are affected.
- */
-function getAffectedTables(sql: string): string[] {
-  const normalized = sql.toUpperCase();
-  if (normalized.startsWith("SELECT") || normalized.startsWith("PRAGMA")) {
-    return [];
-  }
-
-  const monitoredTables = [
-    "viagens",
-    "viagens_excluidas",
-    "produtos",
-    "motoristas",
-    "clientes",
-    "contatos_cliente",
-    "tarifas_br",
-    "faturas_receber",
-    "viagem_historico",
-    "historico_status",
-    "configuracao_relatorios_email",
-    "destinatarios_relatorios_email",
-    "relatorios_enviados_log",
-    "usuarios_sistema",
-    "infracoes"
-  ];
-
-  const affected: string[] = [];
-  for (const table of monitoredTables) {
-    const regex = new RegExp(`\\b${table}\\b`, "i");
-    if (regex.test(sql)) {
-      affected.push(table);
-    }
-  }
-  return affected;
-}
-
-// Wrapper for statement preparation to intercept executing mutations and sync to Firestore
-const originalPrepare = db.prepare;
-db.prepare = function (sql: string) {
-  const stmt = originalPrepare.call(db, sql);
-  const originalRun = stmt.run;
-
-  stmt.run = function (...args: any[]) {
-    const result = originalRun.apply(stmt, args);
-
-    // If a modifying statement runs, sync the affected tables to Firestore
-    const affected = getAffectedTables(sql);
-    for (const table of affected) {
-      triggerTableSync(table);
-    }
-
-    return result;
-  };
-
-  return stmt;
-} as any;
-
-/**
- * Downloads all data from Firestore collections in parallel and preloads them into the RAM database.
- */
-async function loadFirestoreToSqlite() {
-  console.log("[Firebase Preload] Initializing download from Firestore in parallel...");
-  isPreloading = true;
-
-  const tables = [
-    "usuarios_sistema",
-    "configuracao_relatorios_email",
-    "destinatarios_relatorios_email",
-    "relatorios_enviados_log",
-    "viagens",
-    "viagens_excluidas",
-    "produtos",
-    "motoristas",
-    "clientes",
-    "contatos_cliente",
-    "tarifas_br",
-    "faturas_receber",
-    "viagem_historico",
-    "historico_status",
-    "infracoes"
-  ];
-
-  try {
-    const fetchPromises = tables.map(async (table) => {
+    
+    for (const item of pendingList) {
+      const { id, table_name, record_id, operation } = item;
+      
       try {
-        const colRef = collection(firestoreDb, table);
-        const snapshot = await getDocs(colRef);
-        return { table, snapshot, error: null };
-      } catch (e: any) {
-        return { table, snapshot: null, error: e };
+        if (operation === 'SAVE') {
+          // Robust query handling to fetch by either numeric or text ID to prevent mismatch skipping the save
+          const numericId = isNaN(Number(record_id)) ? null : Number(record_id);
+          const row = numericId !== null
+            ? (db.prepare(`SELECT * FROM ${table_name} WHERE id = ?`).get(numericId) || db.prepare(`SELECT * FROM ${table_name} WHERE id = ?`).get(record_id))
+            : db.prepare(`SELECT * FROM ${table_name} WHERE id = ?`).get(record_id);
+            
+          if (row) {
+            // Clean payload
+            const cleanData: any = {};
+            for (const [key, val] of Object.entries(row)) {
+              if (val !== undefined && val !== null) {
+                let parsedVal = val;
+                if (typeof val === 'string' && (val.startsWith('[') || val.startsWith('{'))) {
+                  try {
+                    parsedVal = JSON.parse(val);
+                  } catch (e) {
+                    // keep as is
+                  }
+                }
+                cleanData[key] = parsedVal;
+              }
+            }
+            // Upload to Firestore
+            await setDoc(doc(firestoreDb, table_name, record_id), cleanData);
+          }
+        } else if (operation === 'DELETE') {
+          // Deleting from Firestore
+          await deleteDoc(doc(firestoreDb, table_name, record_id));
+        }
+        
+        // Remove completed item from queue
+        db.prepare("DELETE FROM _sync_queue WHERE id = ?").run(id);
+
+        if (firestoreQuotaExceeded) {
+          firestoreQuotaExceeded = false;
+          console.log(`[Firebase Sync] Cloud synchronization resumed successfully!`);
+        }
+      } catch (err: any) {
+        const errMsg = String(err.message || err);
+        console.error(`[Sync Worker Error] Failed processing queue ID ${id} (${table_name}:${record_id}):`, errMsg);
+        
+        const isQuotaError = errMsg.includes("resource-exhausted") || 
+                           errMsg.includes("RESOURCE_EXHAUSTED") || 
+                           errMsg.includes("quota") || 
+                           errMsg.includes("Quota");
+
+        if (isQuotaError) {
+          firestoreQuotaExceeded = true;
+          // Pause execution of sync queue for 5 minutes (300,000 ms) to avoid tight hitting the API when quota is exhausted
+          syncWorkerDelayUntil = Date.now() + 5 * 60 * 1000;
+          console.warn(`[Firebase Sync] Firestore Daily Free Tier Quota has been reached/exceeded. Pausing cloud synchronization for 5 minutes.`);
+          // Break the loop so we retry this same item when the limit is relaxed
+          break;
+        } else {
+          // Increment retry count for non-quota errors (e.g., permission-denied or schema validation error)
+          // This keeps a single malformed/unauthorized document write from blocking all other sync operations forever!
+          db.prepare("UPDATE _sync_queue SET retry_count = retry_count + 1 WHERE id = ?").run(id);
+          
+          console.warn(`[Sync Worker Warning] Incremented retry count for queue item ${id}. It will be skipped after 5 persistent failures.`);
+          
+          // Back off briefly for 5 seconds for normal transients
+          syncWorkerDelayUntil = Date.now() + 5 * 1000;
+          
+          const checkRow = db.prepare("SELECT retry_count FROM _sync_queue WHERE id = ?").get(id) as { retry_count: number } | undefined;
+          if (checkRow && checkRow.retry_count >= 5) {
+            console.error(`[Sync Worker Permanent Failure] Skipping and deleting queue item ID ${id} (${table_name}:${record_id}) after 5 failed attempts.`);
+            db.prepare("DELETE FROM _sync_queue WHERE id = ?").run(id);
+          }
+          
+          // Do not break the loop; continue with the other items in the queue so one failure doesn't block the rest!
+        }
       }
-    });
-
-    const results = await Promise.all(fetchPromises);
-
-    // Run inside a database transaction to make it extremely efficient
-    const runTransaction = db.transaction(() => {
-      // Turn off foreign keys temporarily to allow arbitrary load ordering of related entities
-      db.prepare("PRAGMA foreign_keys = OFF").run();
-
-      for (const { table, snapshot, error } of results) {
-        if (error) {
-          console.error(`[Firebase Preload Error] Failed preloading table "${table}":`, error);
-          continue;
-        }
-
-        if (!snapshot || snapshot.empty) {
-          console.log(`[Firebase Preload] No existing documents found in Firestore for: ${table}`);
-          preloadedTables.add(table); // Successfully queried empty collection, safe to sync
-          continue;
-        }
-
-        console.log(`[Firebase Preload] Restoring ${snapshot.size} documents into RAM table: ${table}`);
-
-        for (const docSnap of snapshot.docs) {
-          const data = docSnap.data();
-
-          const columns = Object.keys(data);
-          if (columns.length === 0) continue;
-
-          const placeholders = columns.map(() => "?").join(", ");
-          const sql = `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`;
-          const values = columns.map(col => data[col]);
-
-          db.prepare(sql).run(...values);
-        }
-
-        preloadedTables.add(table); // Successfully populated RAM, safe to sync
-      }
-
-      db.prepare("PRAGMA foreign_keys = ON").run();
-    });
-
-    runTransaction();
+    }
   } catch (err) {
-    console.error("[Firebase Preload Multi-Error] Error during parallel preloading:", err);
+    console.error("[Sync Worker Error] Failure in sync queue worker:", err);
   } finally {
-    isPreloading = false;
-    console.log("[Firebase Preload] Preload complete and synchronization enabled.");
+    isProcessingQueue = false;
   }
 }
+
+// Start recurring sync worker at 1 second intervals
+setInterval(processSyncQueue, 1000);
 
 export async function initDb() {
   // 1. Create schemas inside the in-memory SQLite database
@@ -317,7 +556,8 @@ export async function initDb() {
       cliente_nome VARCHAR(150),
       valor_total DECIMAL(12,4),
       motivo TEXT NOT NULL,
-      data_exclusao TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      data_exclusao TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      dados_completos TEXT
     );
 
     CREATE TABLE IF NOT EXISTS produtos (
@@ -325,11 +565,18 @@ export async function initDb() {
       nome VARCHAR(100) NOT NULL UNIQUE
     );
 
+    CREATE TABLE IF NOT EXISTS filiais (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome VARCHAR(100) NOT NULL UNIQUE,
+      ativo BOOLEAN DEFAULT 1
+    );
+
     CREATE TABLE IF NOT EXISTS motoristas (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       nome VARCHAR(100) NOT NULL UNIQUE,
       cm VARCHAR(20),
       placas_carretas VARCHAR(50),
+      filial VARCHAR(50) DEFAULT 'WORK-ES',
       ativo BOOLEAN DEFAULT 1
     );
 
@@ -339,7 +586,15 @@ export async function initDb() {
       cnpj VARCHAR(18),
       filial VARCHAR(100),
       dias_vencimento INTEGER,
+      tipo_vencimento VARCHAR(20) DEFAULT "DIAS",
+      quinzena_dia_15 INTEGER,
+      quinzena_dia_31 INTEGER,
       pagamento_quinzenal INTEGER DEFAULT 0,
+      personalizado_inicio INTEGER,
+      personalizado_fim INTEGER,
+      personalizado_vencimento INTEGER,
+      regras_personalizadas TEXT,
+      vencimento_igual_previsao INTEGER DEFAULT 0,
       ativo BOOLEAN DEFAULT 1
     );
 
@@ -403,7 +658,12 @@ export async function initDb() {
       incluir_resumo_metas INTEGER DEFAULT 1,
       incluir_evolucao_diaria INTEGER DEFAULT 1,
       incluir_faturamento_motorista INTEGER DEFAULT 1,
-      incluir_faturamento_cliente INTEGER DEFAULT 1
+      incluir_faturamento_cliente INTEGER DEFAULT 1,
+      smtp_host VARCHAR(150),
+      smtp_port INTEGER,
+      smtp_user VARCHAR(150),
+      smtp_pass VARCHAR(250),
+      smtp_from_email VARCHAR(150)
     );
 
     CREATE TABLE IF NOT EXISTS destinatarios_relatorios_email (
@@ -454,130 +714,139 @@ export async function initDb() {
       pdf_drive_id TEXT,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS alertas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      viagem_id INTEGER REFERENCES viagens(id) ON DELETE CASCADE,
+      cte_numero VARCHAR(50),
+      motivo TEXT NOT NULL,
+      filial VARCHAR(50) NOT NULL,
+      centro_operador VARCHAR(100),
+      status VARCHAR(20) DEFAULT 'PENDENTE',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      resolvido_em TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS grupos_economicos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome VARCHAR(150) NOT NULL,
+      cnpjs TEXT,
+      ativo BOOLEAN DEFAULT 1,
+      observacoes TEXT,
+      criadoEm VARCHAR(50),
+      atualizadoEm VARCHAR(50),
+      criadoPor VARCHAR(100)
+    );
+
+    -- Setup Replication Control Schema
+    CREATE TABLE IF NOT EXISTS _sync_state (
+      disabled INTEGER DEFAULT 0
+    );
+    INSERT OR IGNORE INTO _sync_state (rowid, disabled) VALUES (1, 0);
+    
+    CREATE TABLE IF NOT EXISTS _sync_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      table_name VARCHAR(100) NOT NULL,
+      record_id VARCHAR(100) NOT NULL,
+      operation VARCHAR(10) NOT NULL, -- 'SAVE', 'DELETE'
+      retry_count INTEGER DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(table_name, record_id) ON CONFLICT REPLACE
+    );
   `);
 
-  // Column alter fallbacks to match previous DB updates
+  // Add retry_count column if it does not exist (for existing databases)
   try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN senha VARCHAR(100) DEFAULT "123"').run();
-  } catch (e) {}
+    db.exec("ALTER TABLE _sync_queue ADD COLUMN retry_count INTEGER DEFAULT 0");
+  } catch (e) {
+    // Column already exists, safe to ignore
+  }
 
+  // Add regras_personalizadas column to clientes if it does not exist (for existing databases)
   try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN visualizar_dashboard INTEGER DEFAULT 1').run();
-  } catch (e) {}
+    db.exec("ALTER TABLE clientes ADD COLUMN regras_personalizadas TEXT");
+  } catch (e) {
+    // Column already exists, safe to ignore
+  }
 
+  // Add vencimento_igual_previsao column to clientes if it does not exist
   try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN visualizar_calendario INTEGER DEFAULT 1').run();
-  } catch (e) {}
+    db.exec("ALTER TABLE clientes ADD COLUMN vencimento_igual_previsao INTEGER DEFAULT 0");
+  } catch (e) {
+    // Column already exists, safe to ignore
+  }
 
+  // Add filial column to motoristas if it does not exist (for existing databases)
   try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN gerenciar_viagens INTEGER DEFAULT 1').run();
-  } catch (e) {}
+    db.exec("ALTER TABLE motoristas ADD COLUMN filial VARCHAR(50)");
+  } catch (e) {
+    // Column already exists, safe to ignore
+  }
 
+  // Add centro_operador column to alertas if it does not exist
   try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN gerenciar_clientes INTEGER DEFAULT 1').run();
-  } catch (e) {}
+    db.exec("ALTER TABLE alertas ADD COLUMN centro_operador VARCHAR(100)");
+  } catch (e) {
+    // Column already exists, safe to ignore
+  }
 
+  // Update existing motoristas who don't have a filial (or empty) to WORK-ES as standard
   try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN gerenciar_motoristas INTEGER DEFAULT 1').run();
-  } catch (e) {}
+    db.exec("UPDATE motoristas SET filial = 'WORK-ES' WHERE filial IS NULL OR filial = ''");
+  } catch (e) {
+    console.error("Erro ao atualizar filiais dos motoristas padrão:", e);
+  }
 
-  try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN gerenciar_tarifas INTEGER DEFAULT 1').run();
-  } catch (e) {}
+  // Add SMTP configuration columns to configuracao_relatorios_email if they do not exist
+  const smtpColumns = [
+    { name: "smtp_host", type: "VARCHAR(150)" },
+    { name: "smtp_port", type: "INTEGER" },
+    { name: "smtp_user", type: "VARCHAR(150)" },
+    { name: "smtp_pass", type: "VARCHAR(250)" },
+    { name: "smtp_from_email", type: "VARCHAR(150)" }
+  ];
+  for (const col of smtpColumns) {
+    try {
+      db.exec(`ALTER TABLE configuracao_relatorios_email ADD COLUMN ${col.name} ${col.type}`);
+    } catch (e) {
+      // Column already exists or table is being created fresh
+    }
+  }
 
-  try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN gerenciar_faturas INTEGER DEFAULT 1').run();
-  } catch (e) {}
+  // Setup SQLite native replication triggers
+  for (const table of monitoredTables) {
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS t_${table}_sync_insert AFTER INSERT ON ${table}
+      WHEN (SELECT COALESCE(disabled, 0) FROM _sync_state LIMIT 1) = 0
+      BEGIN
+        INSERT OR REPLACE INTO _sync_queue (table_name, record_id, operation) 
+        VALUES ('${table}', CAST(NEW.id AS TEXT), 'SAVE');
+      END;
+      
+      CREATE TRIGGER IF NOT EXISTS t_${table}_sync_update AFTER UPDATE ON ${table}
+      WHEN (SELECT COALESCE(disabled, 0) FROM _sync_state LIMIT 1) = 0
+      BEGIN
+        INSERT OR REPLACE INTO _sync_queue (table_name, record_id, operation) 
+        VALUES ('${table}', CAST(NEW.id AS TEXT), 'SAVE');
+      END;
+      
+      CREATE TRIGGER IF NOT EXISTS t_${table}_sync_delete AFTER DELETE ON ${table}
+      WHEN (SELECT COALESCE(disabled, 0) FROM _sync_state LIMIT 1) = 0
+      BEGIN
+        INSERT OR REPLACE INTO _sync_queue (table_name, record_id, operation) 
+        VALUES ('${table}', CAST(OLD.id AS TEXT), 'DELETE');
+      END;
+    `);
+  }
 
-  try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN ver_exclusoes INTEGER DEFAULT 1').run();
-  } catch (e) {}
+  // 2. Load and synchronize from Firestore in real-time
+  await subscribeToFirestore();
 
-  try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN gerenciar_configuracoes INTEGER DEFAULT 1').run();
-  } catch (e) {}
+  // 3. Initialize sequences dynamically to prevent cross-container insert conflicts
+  randomizeSequences();
 
-  try {
-    db.prepare('ALTER TABLE usuarios_sistema ADD COLUMN ativo INTEGER DEFAULT 1').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE motoristas ADD COLUMN placas_carretas VARCHAR(50)').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE viagens_excluidas ADD COLUMN dados_completos TEXT').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN dias_vencimento INTEGER').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN tipo_vencimento VARCHAR(20) DEFAULT "DIAS"').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN quinzena_dia_15 INTEGER').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN quinzena_dia_31 INTEGER').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN pagamento_quinzenal INTEGER DEFAULT 0').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN personalizado_inicio INTEGER').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN personalizado_fim INTEGER').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE clientes ADD COLUMN personalizado_vencimento INTEGER').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE viagens ADD COLUMN data_emissao_cte DATE').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE viagens ADD COLUMN chave_cte VARCHAR(100)').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE viagens ADD COLUMN data_recebimento DATE').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE viagens ADD COLUMN data_pagamento DATE').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE configuracao_relatorios_email ADD COLUMN incluir_resumo_metas INTEGER DEFAULT 1').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE configuracao_relatorios_email ADD COLUMN incluir_evolucao_diaria INTEGER DEFAULT 1').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE configuracao_relatorios_email ADD COLUMN incluir_faturamento_motorista INTEGER DEFAULT 1').run();
-  } catch (e) {}
-
-  try {
-    db.prepare('ALTER TABLE configuracao_relatorios_email ADD COLUMN incluir_faturamento_cliente INTEGER DEFAULT 1').run();
-  } catch (e) {}
-
-  // 2. Perform ASYNC pre-load of Firestore into the local RAM database.
-  // Note: we run it synchronously (via await) so that server operations don't run with empty database.
-  await loadFirestoreToSqlite();
-
-  // 3. Seed fallback if table is empty after preload
+  // 4. Seed fallback if table is empty after preload
   let seeded = false;
   try {
     const row = db.prepare("SELECT COUNT(*) as count FROM usuarios_sistema").get() as { count: number };
@@ -625,6 +894,19 @@ export async function initDb() {
     }
   } catch (e) {}
 
+  try {
+    const row = db.prepare("SELECT COUNT(*) as count FROM filiais").get() as { count: number };
+    if (row.count === 0) {
+      const defaultFiliais = ["WORK-ES", "WORK-MG", "CVA-MG", "OMX-SP"];
+      for (const f of defaultFiliais) {
+        db.prepare("INSERT INTO filiais (nome, ativo) VALUES (?, 1)").run(f);
+      }
+      seeded = true;
+    }
+  } catch (e) {
+    console.error("Failed to seed default filiais:", e);
+  }
+
   // Backfill CM and placas_carretas from index
   try {
     db.prepare(`
@@ -640,38 +922,37 @@ export async function initDb() {
     `).run();
   } catch (e) {}
 
-  // Migrate any existing '[COMPLEMENTO DO CT-E...' observacoes inside the SQLite table to 'COMPLEMENTO DO CT-E'
+  // Migrate any existing complementary observacoes in SQLite table to 'COMPLEMENTO DO CT-E'
   try {
     const rows = db.prepare("SELECT id, observacoes FROM viagens WHERE observacoes LIKE '%COMPLEMENTO%'").all() as { id: number; observacoes: string }[];
     const regex = /\[COMPLEMENTO DO CT-E ORIGINAL nº \d+\](:\s*Pagamento parcial complementar\.?)?/gi;
     let migrou = false;
     for (const row of rows) {
       if (row.observacoes) {
-        const novaObs = row.observacoes.replace(regex, "COMPLEMENTO DO CT-E");
-        if (novaObs !== row.observacoes) {
-          db.prepare("UPDATE viagens SET observacoes = ? WHERE id = ?").run(novaObs, row.id);
-          migrou = true;
-        }
+         const novaObs = row.observacoes.replace(regex, "COMPLEMENTO DO CT-E");
+         if (novaObs !== row.observacoes) {
+           db.prepare("UPDATE viagens SET observacoes = ? WHERE id = ?").run(novaObs, row.id);
+           migrou = true;
+         }
       }
     }
     if (migrou) {
       console.log("[Firebase Migration] Migrated existing complementary observations in database.");
-      triggerTableSync("viagens");
     }
   } catch (e) {
     console.error("Erro ao migrar observacoes de complemento:", e);
   }
 
-  // If seeds was inserted, immediately sync them up to Firestore!
+  // If seeds were inserted, immediately trigger their synchronization
   if (seeded) {
-    console.log("[Firebase Preload] Seed data detected, triggering synchronization upload...");
-    const tables = [
+    console.log("[Firebase Setup] Seed data detected, queueing synchronization...");
+    const seedTables = [
       "usuarios_sistema",
       "configuracao_relatorios_email",
       "destinatarios_relatorios_email",
       "motoristas"
     ];
-    for (const t of tables) {
+    for (const t of seedTables) {
       triggerTableSync(t);
     }
   }

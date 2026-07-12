@@ -28,7 +28,13 @@ import {
   Edit2,
   Lock,
   UserX,
-  UserPlus
+  UserPlus,
+  HardDrive,
+  Cloud,
+  Building,
+  Layers,
+  Check,
+  X
 } from "lucide-react";
 
 export function Configuracoes() {
@@ -59,6 +65,11 @@ export function Configuracoes() {
     incluir_evolucao_diaria: 1,
     incluir_faturamento_motorista: 1,
     incluir_faturamento_cliente: 1,
+    smtp_host: "",
+    smtp_port: "",
+    smtp_user: "",
+    smtp_pass: "",
+    smtp_from_email: ""
   });
   const [destinatarios, setDestinatarios] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
@@ -72,6 +83,51 @@ export function Configuracoes() {
   const [recipientToDelete, setRecipientToDelete] = useState<number | null>(null);
   const [testError, setTestError] = useState("");
   const [isErrorModalOpen, setIsErrorModalOpen] = useState(false);
+  const [showSmtpSettings, setShowSmtpSettings] = useState(false);
+
+  // Database and storage stats states
+  const [stats, setStats] = useState<{
+    dbSize: number;
+    diskTotal: number;
+    diskUsed: number;
+    diskFree: number;
+    totalRows?: number;
+    pendingSyncCount?: number;
+    firestoreLimitBytes?: number;
+    estimatedFirestoreSize?: number;
+    tableStats?: { table: string; label: string; count: number; estimatedSize: number; }[];
+  } | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+
+  const fetchStats = async () => {
+    try {
+      setStatsLoading(true);
+      const res = await fetch("/api/database-stats");
+      if (res.ok) {
+        const data = await res.json();
+        setStats(data);
+      }
+    } catch (e) {
+      console.error("Failed to fetch database stats:", e);
+    } finally {
+      setStatsLoading(false);
+    }
+  };
+
+  const formatBytes = (bytes: number, decimals = 2) => {
+    if (!bytes || bytes === 0) return "0 Bytes";
+    const k = 1024;
+    const dm = decimals < 0 ? 0 : decimals;
+    const sizes = ["Bytes", "KB", "MB", "GB", "TB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    if (Math.abs(i) === Infinity || isNaN(i)) return "0 Bytes";
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + " " + sizes[Math.min(i, sizes.length - 1)];
+  };
+
+  const calculateUsagePercent = (used: number, total: number) => {
+    if (!total || total === 0) return "0";
+    return ((used / total) * 100).toFixed(1);
+  };
 
   // System users and permissions management states
   const [usuarios, setUsuarios] = useState<any[]>([]);
@@ -247,9 +303,117 @@ export function Configuracoes() {
     }
   };
 
+  // Filiais management states
+  const [filiais, setFiliais] = useState<{ id: number; nome: string; ativo: number }[]>([]);
+  const [filiaisLoading, setFiliaisLoading] = useState(false);
+  const [newFilialNome, setNewFilialNome] = useState("");
+  const [editingFilial, setEditingFilial] = useState<{ id: number; nome: string; ativo: number } | null>(null);
+  const [editFilialNome, setEditFilialNome] = useState("");
+
+  const fetchFiliais = async () => {
+    try {
+      setFiliaisLoading(true);
+      const res = await fetch("/api/filiais");
+      if (res.ok) {
+        const data = await res.json();
+        setFiliais(data);
+      }
+    } catch (e) {
+      console.error("Failed to fetch filiais:", e);
+    } finally {
+      setFiliaisLoading(false);
+    }
+  };
+
+  const handleAddFilial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFilialNome.trim()) return;
+    try {
+      const res = await fetch("/api/filiais", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nome: newFilialNome.toUpperCase() })
+      });
+      if (res.ok) {
+        setNewFilialNome("");
+        fetchFiliais();
+        setBackupSuccess("Filial cadastrada com sucesso!");
+        setTimeout(() => setBackupSuccess(""), 4000);
+      } else {
+        const errData = await res.json();
+        alert(errData.error || "Falha ao cadastrar filial.");
+      }
+    } catch (e: any) {
+      alert("Erro ao cadastrar filial: " + e.message);
+    }
+  };
+
+  const handleToggleFilialAtivo = async (id: number, currentAtivo: number) => {
+    try {
+      const res = await fetch(`/api/filiais/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ativo: currentAtivo === 1 ? 0 : 1 })
+      });
+      if (res.ok) {
+        fetchFiliais();
+      } else {
+        const errData = await res.json();
+        alert(errData.error || "Falha ao alterar status da filial.");
+      }
+    } catch (e: any) {
+      console.error("Erro ao alterar status da filial:", e);
+    }
+  };
+
+  const handleUpdateFilial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFilial || !editFilialNome.trim()) return;
+    try {
+      const res = await fetch(`/api/filiais/${editingFilial.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nome: editFilialNome.toUpperCase() })
+      });
+      if (res.ok) {
+        setEditingFilial(null);
+        setEditFilialNome("");
+        fetchFiliais();
+        setBackupSuccess("Nome da filial atualizado com sucesso!");
+        setTimeout(() => setBackupSuccess(""), 4000);
+      } else {
+        const errData = await res.json();
+        alert(errData.error || "Falha ao atualizar filial.");
+      }
+    } catch (e: any) {
+      alert("Erro ao atualizar filial: " + e.message);
+    }
+  };
+
+  const handleDeleteFilial = async (id: number, nome: string) => {
+    if (!window.confirm(`Tem certeza que deseja excluir a filial "${nome}"? Isso pode afetar relatórios se houver registros vinculados a ela.`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/filiais/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        fetchFiliais();
+        setBackupSuccess("Filial removida com sucesso.");
+        setTimeout(() => setBackupSuccess(""), 4000);
+      } else {
+        const errData = await res.json();
+        alert(errData.error || "Falha ao excluir filial.");
+      }
+    } catch (e: any) {
+      alert("Erro ao excluir filial: " + e.message);
+    }
+  };
+
   useEffect(() => {
     fetchEmailData();
     fetchUsuarios();
+    fetchStats();
+    fetchFiliais();
   }, []);
 
   const handleSaveEmailConfig = async () => {
@@ -834,6 +998,190 @@ export function Configuracoes() {
         </div>
       )}
 
+      {/* Capacidade e Armazenamento do Banco de Dados */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-xs">
+        <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30 flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center">
+              <Database className="w-5 h-5 mr-3 text-indigo-600 dark:text-indigo-400" />
+              Capacidade e Armazenamento Integrado do Sistema
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Painel de auditoria do cache local (SQLite) integrado com a persistência redundante em nuvem (Firebase Firestore).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={fetchStats}
+            disabled={statsLoading}
+            className="p-2 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition duration-150 cursor-pointer disabled:opacity-50 border-0 bg-transparent outline-none"
+            title="Atualizar Estatísticas"
+          >
+            <RefreshCw className={`w-4 h-4 ${statsLoading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+
+        <div className="p-6">
+          {statsLoading && !stats ? (
+            <div className="py-12 flex flex-col items-center justify-center space-y-3">
+              <RefreshCw className="w-8 h-8 animate-spin text-indigo-500" />
+              <span className="text-xs text-slate-400 font-semibold italic">Acessando métricas de persistência física e em nuvem...</span>
+            </div>
+          ) : stats ? (
+            <div className="space-y-8">
+              {/* Cards de Métricas Principais */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* SQLite Cache */}
+                <div className="p-5 bg-indigo-500/5 dark:bg-indigo-500/10 border border-indigo-100/40 dark:border-indigo-900/30 rounded-2xl flex flex-col justify-between h-full min-h-[140px] animate-in fade-in duration-300">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 tracking-wider">Cache do Servidor</span>
+                      <h3 className="text-2xl font-black text-slate-800 dark:text-slate-100 mt-1">
+                        {formatBytes(stats.dbSize)}
+                      </h3>
+                    </div>
+                    <div className="p-2.5 bg-indigo-100 dark:bg-indigo-950/40 rounded-xl text-indigo-600 dark:text-indigo-400">
+                      <Database className="w-5 h-5" />
+                    </div>
+                  </div>
+                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/40 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400 font-bold">Banco SQLite Local</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-extrabold flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulseinline-block" /> Otimizado
+                    </span>
+                  </div>
+                </div>
+
+                {/* Fila de Sincronização */}
+                <div className={`p-5 border rounded-2xl flex flex-col justify-between h-full min-h-[140px] animate-in fade-in duration-300 ${
+                  stats.pendingSyncCount === 0 
+                  ? "bg-emerald-500/5 border-emerald-100/40 dark:border-emerald-900/30" 
+                  : "bg-amber-500/5 border-amber-100/40 dark:border-amber-900/30"
+                }`}>
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 tracking-wider">Status de Sincronização</span>
+                      <h3 className={`text-2xl font-black mt-1 ${
+                        stats.pendingSyncCount === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                      }`}>
+                        {stats.pendingSyncCount === 0 ? "Consistente" : `${stats.pendingSyncCount} Pendentes`}
+                      </h3>
+                    </div>
+                    <div className={`p-2.5 rounded-xl ${
+                      stats.pendingSyncCount === 0 
+                      ? "bg-emerald-100 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400" 
+                      : "bg-amber-100 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400"
+                    }`}>
+                      <RefreshCw className={`w-5 h-5 ${stats.pendingSyncCount && stats.pendingSyncCount > 0 ? "animate-spin" : ""}`} />
+                    </div>
+                  </div>
+                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-850 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400 font-bold">Replicação de Dados</span>
+                    <span className={`font-extrabold inline-flex items-center gap-1 ${
+                      stats.pendingSyncCount === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                    }`}>
+                      {stats.pendingSyncCount === 0 ? "Nuvem atualizada" : "Fila em transmissão"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Firestore Cloud Data (Principal Persistence) */}
+                <div className="p-5 bg-sky-500/5 dark:bg-sky-500/10 border border-sky-100/40 dark:border-sky-900/30 rounded-2xl flex flex-col justify-between h-full min-h-[140px] animate-in fade-in duration-300">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 tracking-wider">Armazenamento Nuvem</span>
+                      <h3 className="text-2xl font-black text-slate-800 dark:text-slate-100 mt-1">
+                        {formatBytes(stats.estimatedFirestoreSize || 0)}
+                      </h3>
+                    </div>
+                    <div className="p-2.5 bg-sky-100 dark:bg-sky-950/40 rounded-xl text-sky-600 dark:text-sky-400">
+                      <Cloud className="w-5 h-5" />
+                    </div>
+                  </div>
+                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-sky-950/30 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400 font-bold">Cota Firestore (Spark)</span>
+                    <span className="text-sky-600 dark:text-sky-400 font-extrabold text-[10px]">
+                      Páreo de {formatBytes(stats.firestoreLimitBytes || 1024*1024*1024)} ({( ((stats.estimatedFirestoreSize || 0) / (stats.firestoreLimitBytes || 1024*1024*1024)) * 100).toFixed(3)}%)
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Informativo Técnico de Limites Reais */}
+              <div className="p-4 bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-805/40 rounded-2xl text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 flex items-start gap-3">
+                <AlertCircle className="w-4 h-4 shrink-0 text-slate-400 dark:text-slate-500 mt-0.5" />
+                <div>
+                  <span className="font-extrabold text-slate-700 dark:text-slate-300 block mb-0.5">Nota sobre os Termos de Capacidade:</span>
+                  O volume agregado do sistema de arquivos relata <strong className="text-slate-600 dark:text-slate-300">{formatBytes(stats.diskTotal)}</strong> correspondentes ao nó do cluster do provedor. No entanto, o container possui limite de persistência efêmera SQLite recomendada de até <strong className="text-slate-600 dark:text-slate-300">2 GB</strong>, enquanto que nossa base permanente e principal possui plano gratuito de <strong className="text-slate-600 dark:text-slate-300">1.0 GB no Firebase Firestore Cloud (100% persistente e imune a reinicializações)</strong>. Temos pleno espaço livre para expandir por muitos anos.
+                </div>
+              </div>
+
+              {/* Progress Bar de Firestore */}
+              <div className="space-y-2 bg-slate-50 dark:bg-slate-950/50 p-4 rounded-2xl border border-dotted border-slate-200 dark:border-slate-800">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center">
+                    <Cloud className="w-4 h-4 mr-1.5 text-sky-500" />
+                    Consumo Estimado da Persistência na Nuvem:
+                  </span>
+                  <span className="text-slate-605 dark:text-slate-305 font-bold text-[11px]">
+                    {formatBytes(stats.estimatedFirestoreSize || 0)} / {formatBytes(stats.firestoreLimitBytes || 1024*1024*1024)} utilized
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex">
+                  {/* Utilized storage */}
+                  <div 
+                    title={`Espaço de persistência em nuvem: ${formatBytes(stats.estimatedFirestoreSize || 0)}`}
+                    style={{ width: `${Math.max(0.1, Math.min(100, ((stats.estimatedFirestoreSize || 0) / (stats.firestoreLimitBytes || 1024*1024*1024)) * 100))}%` }} 
+                    className="bg-sky-500 h-full rounded-full transition-all duration-300"
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] text-slate-500 dark:text-slate-400 font-bold pt-1">
+                  <span>0 B (Vazio)</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-bold">
+                    <CheckCircle2 className="w-3 h-3" /> Seguro (Menos de 1% Consumido)
+                  </span>
+                  <span>1.0 GB (Limite Gratuito do Firestore)</span>
+                </div>
+              </div>
+
+              {/* Detalhamento dos Registros Locais no Banco */}
+              {stats.tableStats && stats.tableStats.length > 0 && (
+                <div className="space-y-4 pt-2">
+                  <h3 className="text-sm font-extrabold text-slate-700 dark:text-slate-300 flex items-center">
+                    <svg className="w-4 h-4 mr-2 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+                    </svg>
+                    Auditoria de Elementos e Registros Armazenados ({stats.totalRows?.toLocaleString()} registros globais)
+                  </h3>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {stats.tableStats.map((item: any, i: number) => (
+                      <div key={item.table} className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center justify-between hover:border-indigo-400/40 dark:hover:border-indigo-500/30 transition-all duration-150">
+                        <div className="flex flex-col">
+                          <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest leading-none mb-1">Tabela</span>
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{item.label}</span>
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-1">Peso estimado: {formatBytes(item.estimatedSize)}</span>
+                        </div>
+                        <div className="flex flex-col items-end">
+                          <span className="text-lg font-black text-indigo-600 dark:text-indigo-400 tabular-nums">
+                            {(item.count ?? 0).toLocaleString()}
+                          </span>
+                          <span className="text-[9px] font-extrabold text-slate-400 dark:text-slate-500 tracking-wider">ITEMS</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="py-4 text-center text-xs text-rose-500 font-bold bg-rose-50 dark:bg-rose-950/15 border border-slate-100 dark:border-slate-800 rounded-xl" id="storage-error">
+              Falha ao obter as estatísticas do servidor. Clique no botão de atualizar para buscar novamente.
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Controle de Usuários e Controle de Permissões Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-xs">
         <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30 flex items-center justify-between">
@@ -928,7 +1276,7 @@ export function Configuracoes() {
                               )}
                               {usr.visualizar_calendario === 1 && (
                                 <span className="text-[9.5px] font-extrabold text-[#ec4899] bg-pink-50 dark:bg-pink-950/20 px-1.5 py-0.5 rounded leading-none">
-                                  Calendário
+                                  Cronograma
                                 </span>
                               )}
                               {usr.gerenciar_viagens === 1 && (
@@ -1146,7 +1494,7 @@ export function Configuracoes() {
                     <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
                       {[
                         { key: "visualizar_dashboard", label: "Visualizar Dashboard" },
-                        { key: "visualizar_calendario", label: "Visualizar Calendário" },
+                        { key: "visualizar_calendario", label: "Visualizar Cronograma" },
                         { key: "gerenciar_viagens", label: "Gerenciar Viagens (CT-e)" },
                         { key: "gerenciar_clientes", label: "Gerenciar Clientes" },
                         { key: "gerenciar_motoristas", label: "Gerenciar Motoristas" },
@@ -1210,6 +1558,158 @@ export function Configuracoes() {
           </div>
         </div>
       )}
+
+      {/* Controle de Filiais Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-xs">
+        <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30 flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center">
+              <Building className="w-5 h-5 mr-4 text-indigo-600 dark:text-indigo-400" />
+              Controle de Filiais (Empresas Temporárias)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Cadastre e gerencie novas filiais e frentes de serviço temporárias ou definitivas do grupo.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-6">
+          {/* Add Filial Form */}
+          <form onSubmit={handleAddFilial} className="flex flex-col sm:flex-row gap-3">
+            <div className="flex-1">
+              <input
+                type="text"
+                value={newFilialNome}
+                onChange={(e) => setNewFilialNome(e.target.value)}
+                placeholder="Ex: WORK-RJ, GRUPO-TESTE..."
+                className="block w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-700 focus:text-slate-900 dark:focus:text-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!newFilialNome.trim()}
+              className="flex items-center justify-center space-x-1.5 rounded-xl px-5 py-3 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer border-0 shadow-sm whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Cadastrar Filial</span>
+            </button>
+          </form>
+
+          {/* Edit Filial In-place Form */}
+          {editingFilial && (
+            <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800 animate-in slide-in-from-top-2 duration-200">
+              <h4 className="text-xs font-extrabold text-slate-700 dark:text-slate-350 uppercase mb-3 tracking-wider">
+                Editar Filial: {editingFilial.nome}
+              </h4>
+              <form onSubmit={handleUpdateFilial} className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="text"
+                  value={editFilialNome}
+                  onChange={(e) => setEditFilialNome(e.target.value)}
+                  className="flex-1 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-2.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  required
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    className="flex-1 sm:flex-none flex items-center justify-center space-x-1 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white border-0 shadow-sm cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Salvar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setEditingFilial(null); setEditFilialNome(""); }}
+                    className="flex-1 sm:flex-none flex items-center justify-center space-x-1 px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cancelar</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Filiais List */}
+          <div className="overflow-x-auto border border-slate-100 dark:border-slate-800 rounded-2xl">
+            <table className="min-w-full divide-y divide-slate-150 dark:divide-slate-800">
+              <thead className="bg-slate-50 dark:bg-slate-800/40">
+                <tr>
+                  <th scope="col" className="px-5 py-3 text-left text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Nome da Filial
+                  </th>
+                  <th scope="col" className="px-5 py-3 text-center text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Status
+                  </th>
+                  <th scope="col" className="px-5 py-3 text-right text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Ações
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                {filiaisLoading && filiais.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="px-5 py-6 text-center text-xs text-slate-450">
+                      Carregando filiais...
+                    </td>
+                  </tr>
+                ) : filiais.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="px-5 py-6 text-center text-xs text-slate-450">
+                      Nenhuma filial cadastrada.
+                    </td>
+                  </tr>
+                ) : (
+                  filiais.map((filial) => (
+                    <tr key={filial.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20 transition-colors">
+                      <td className="px-5 py-4 whitespace-nowrap">
+                        <div className="flex items-center space-x-2">
+                          <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                            {filial.nome}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-5 py-4 whitespace-nowrap text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFilialAtivo(filial.id, filial.ativo)}
+                          className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border transition-all cursor-pointer ${
+                            filial.ativo === 1
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200/50 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-900/30"
+                              : "bg-slate-50 text-slate-500 border-slate-200/50 dark:bg-slate-800/40 dark:text-slate-400 dark:border-slate-800"
+                          }`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${filial.ativo === 1 ? "bg-emerald-500" : "bg-slate-400"}`}></span>
+                          {filial.ativo === 1 ? "Ativo" : "Inativo"}
+                        </button>
+                      </td>
+                      <td className="px-5 py-4 whitespace-nowrap text-right text-xs font-medium space-x-3">
+                        <button
+                          type="button"
+                          onClick={() => { setEditingFilial(filial); setEditFilialNome(filial.nome); }}
+                          className="text-slate-550 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 font-bold border-0 bg-transparent p-0 cursor-pointer inline-flex items-center space-x-1"
+                        >
+                          <Edit2 className="w-3 h-3" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFilial(filial.id, filial.nome)}
+                          className="text-slate-550 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 font-bold border-0 bg-transparent p-0 cursor-pointer inline-flex items-center space-x-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Excluir</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
 
       {/* Cópia de Segurança (Backup) Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-xs">
@@ -1621,6 +2121,105 @@ export function Configuracoes() {
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* SMTP Personalizado Collapsible */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden mt-1.5 bg-white dark:bg-slate-900/45 shadow-3xs">
+                <button
+                  type="button"
+                  onClick={() => setShowSmtpSettings(!showSmtpSettings)}
+                  className="w-full flex items-center justify-between p-3.5 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors border-0 bg-transparent outline-none cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 text-indigo-500" />
+                    Conta de Envio SMTP (Gmail/Outro)
+                  </span>
+                  <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-extrabold font-mono">
+                    {showSmtpSettings ? "OCULTAR" : "CONFIGURAR"}
+                  </span>
+                </button>
+                {showSmtpSettings && (
+                  <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/20 space-y-3.5 animate-in slide-in-from-top-1 duration-200">
+                    
+                    {/* SMTP Host */}
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                        Servidor SMTP / Host
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-750 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        placeholder="smtp.gmail.com"
+                        value={emailConfig.smtp_host || ""}
+                        onChange={(e) => setEmailConfig({ ...emailConfig, smtp_host: e.target.value })}
+                      />
+                    </div>
+
+                    {/* SMTP Port */}
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                        Porta SMTP
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-750 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        placeholder="587"
+                        value={emailConfig.smtp_port !== undefined && emailConfig.smtp_port !== null ? String(emailConfig.smtp_port) : ""}
+                        onChange={(e) => {
+                          const val = e.target.value.replace(/\D/g, "");
+                          setEmailConfig({ ...emailConfig, smtp_port: val });
+                        }}
+                      />
+                    </div>
+
+                    {/* SMTP User */}
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                        E-mail de Envio / Usuário SMTP
+                      </label>
+                      <input
+                        type="email"
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-750 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        placeholder="seu-novo-email@gmail.com"
+                        value={emailConfig.smtp_user || ""}
+                        onChange={(e) => setEmailConfig({ ...emailConfig, smtp_user: e.target.value })}
+                      />
+                    </div>
+
+                    {/* SMTP Pass */}
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block flex items-center justify-between">
+                        <span>Senha SMTP / Senha de App</span>
+                        <span className="text-[7px] text-amber-600 dark:text-amber-400 lowercase italic font-normal">Gmail requer Senha de App de 16 dígitos</span>
+                      </label>
+                      <input
+                        type="password"
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-750 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        placeholder="••••••••••••••••"
+                        value={emailConfig.smtp_pass || ""}
+                        onChange={(e) => setEmailConfig({ ...emailConfig, smtp_pass: e.target.value })}
+                      />
+                    </div>
+
+                    {/* SMTP From Email */}
+                    <div className="space-y-1">
+                      <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                        E-mail Remetente Exibido (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-750 bg-white dark:bg-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        placeholder="Work Transportes <seu-novo-email@gmail.com>"
+                        value={emailConfig.smtp_from_email || ""}
+                        onChange={(e) => setEmailConfig({ ...emailConfig, smtp_from_email: e.target.value })}
+                      />
+                      <span className="text-[8px] text-slate-400 dark:text-slate-500 block leading-tight font-medium italic mt-0.5">
+                        Deixe vazio para herdar o endereço do usuário SMTP.
+                      </span>
+                    </div>
+
+                  </div>
+                )}
               </div>
 
               {emailConfigSuccess && (

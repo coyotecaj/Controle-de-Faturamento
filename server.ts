@@ -3,9 +3,11 @@ dotenv.config({ override: true });
 
 import express from "express";
 import path from "path";
+import fs from "fs";
+import { execSync } from "child_process";
 import { createServer as createViteServer } from "vite";
 import nodemailer from "nodemailer";
-import db, { initDb, setIsPreloading, triggerTableSync } from "./src/db.js";
+import db, { initDb, setIsPreloading, triggerTableSync, clearFirestoreCollections, getSyncStatus } from "./src/db.js";
 
 async function startServer() {
   const app = express();
@@ -79,12 +81,20 @@ async function startServer() {
 
   // API Routes
 
+  app.get("/api/sync-status", (req, res) => {
+    try {
+      res.json(getSyncStatus());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || err });
+    }
+  });
+
   app.get("/api/dashboard", (req, res) => {
     console.log("DASHBOARD ENDPOINT HIT");
-    const { startDate, endDate } = req.query as { startDate?: string; endDate?: string };
+    const { startDate, endDate, filial } = req.query as { startDate?: string; endDate?: string; filial?: string };
 
-    // Helper for applying date filters
-    const applyDateFilter = (baseSql: string, dateCol: string = "data_nf", hasWhere: boolean = false) => {
+    // Helper for applying date and filial filters
+    const applyFilters = (baseSql: string, dateCol: string = "v.data_nf", hasWhere: boolean = false, includeFilial: boolean = true) => {
       let sql = baseSql;
       const params: any[] = [];
       if (startDate) {
@@ -95,65 +105,75 @@ async function startServer() {
       if (endDate) {
         sql += (hasWhere ? " AND " : " WHERE ") + `${dateCol} <= ?`;
         params.push(endDate);
+        hasWhere = true;
+      }
+      if (filial && includeFilial) {
+        if (filial === "Não Informada") {
+          sql += (hasWhere ? " AND " : " WHERE ") + `(v.filial IS NULL OR v.filial = '') AND (m.filial IS NULL OR m.filial = '')`;
+        } else {
+          sql += (hasWhere ? " AND " : " WHERE ") + `COALESCE(NULLIF(v.filial, ''), NULLIF(m.filial, ''), 'Não Informada') = ?`;
+          params.push(filial);
+        }
+        hasWhere = true;
       }
       return { sql, params };
     };
 
     // Quick summary
-    const totalViagensQuery = applyDateFilter("SELECT count(*) as count FROM viagens", "data_nf", false);
+    const totalViagensQuery = applyFilters("SELECT count(*) as count FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id", "v.data_nf", false);
     const totalViagens = db.prepare(totalViagensQuery.sql).get(...totalViagensQuery.params) as { count: number };
 
     // Bruto of all trips
-    const totalViagensBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens", "data_nf", false);
+    const totalViagensBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id", "v.data_nf", false);
     const totalViagensBrutoRow = db.prepare(totalViagensBrutoQuery.sql).get(...totalViagensBrutoQuery.params) as { total: number | null };
 
-    const freteTotalQuery = applyDateFilter("SELECT sum(frete) as total FROM viagens", "data_nf", false);
+    const freteTotalQuery = applyFilters("SELECT sum(v.frete) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id", "v.data_nf", false);
     const freteTotalRow = db.prepare(freteTotalQuery.sql).get(...freteTotalQuery.params) as { total: number | null };
 
-    const faturasTotalQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL)", "data_nf", true);
+    const faturasTotalQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'PAGO' AND v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
     const faturasTotalRow = db.prepare(faturasTotalQuery.sql).get(...faturasTotalQuery.params) as { total: number | null };
 
-    const faturasPendentesBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL)", "data_nf", true);
+    const faturasPendentesBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'PAGO' AND v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
     const faturasPendentesBrutoRow = db.prepare(faturasPendentesBrutoQuery.sql).get(...faturasPendentesBrutoQuery.params) as { total: number | null };
 
-    const faturamentoTotalQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
+    const faturamentoTotalQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
     const faturamentoTotalRow = db.prepare(faturamentoTotalQuery.sql).get(...faturamentoTotalQuery.params) as { total: number | null };
 
-    const faturamentoTotalBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
+    const faturamentoTotalBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
     const faturamentoTotalBrutoRow = db.prepare(faturamentoTotalBrutoQuery.sql).get(...faturamentoTotalBrutoQuery.params) as { total: number | null };
 
-    const totalRecebidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE status = 'PAGO'", "data_nf", true);
+    const totalRecebidoQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.status = 'PAGO'", "v.data_nf", true);
     const totalRecebidoRow = db.prepare(totalRecebidoQuery.sql).get(...totalRecebidoQuery.params) as { total: number | null };
 
-    const totalRecebidoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE status = 'PAGO'", "data_nf", true);
+    const totalRecebidoBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.status = 'PAGO'", "v.data_nf", true);
     const totalRecebidoBrutoRow = db.prepare(totalRecebidoBrutoQuery.sql).get(...totalRecebidoBrutoQuery.params) as { total: number | null };
 
-    const totalVencidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL) AND vencimento < date('now') AND vencimento != '' AND vencimento IS NOT NULL", "data_nf", true);
+    const totalVencidoQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'PAGO' AND v.status != 'RETIDO' OR v.status IS NULL) AND v.vencimento < date('now') AND v.vencimento != '' AND v.vencimento IS NOT NULL", "v.data_nf", true);
     const totalVencidoRow = db.prepare(totalVencidoQuery.sql).get(...totalVencidoQuery.params) as { total: number | null };
 
-    const totalVencidoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE (status != 'PAGO' AND status != 'RETIDO' OR status IS NULL) AND vencimento < date('now') AND vencimento != '' AND vencimento IS NOT NULL", "data_nf", true);
+    const totalVencidoBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'PAGO' AND v.status != 'RETIDO' OR v.status IS NULL) AND v.vencimento < date('now') AND v.vencimento != '' AND v.vencimento IS NOT NULL", "v.data_nf", true);
     const totalVencidoBrutoRow = db.prepare(totalVencidoBrutoQuery.sql).get(...totalVencidoBrutoQuery.params) as { total: number | null };
 
-    const totalRetidoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE status = 'RETIDO'", "data_nf", true);
+    const totalRetidoQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.status = 'RETIDO'", "v.data_nf", true);
     const totalRetidoRow = db.prepare(totalRetidoQuery.sql).get(...totalRetidoQuery.params) as { total: number | null };
 
-    const totalRetidoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE status = 'RETIDO'", "data_nf", true);
+    const totalRetidoBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.status = 'RETIDO'", "v.data_nf", true);
     const totalRetidoBrutoRow = db.prepare(totalRetidoBrutoQuery.sql).get(...totalRetidoBrutoQuery.params) as { total: number | null };
 
-    const totalAntecipadoQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE antecipado = 1", "data_nf", true);
+    const totalAntecipadoQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.antecipado = 1", "v.data_nf", true);
     const totalAntecipadoRow = db.prepare(totalAntecipadoQuery.sql).get(...totalAntecipadoQuery.params) as { total: number | null };
 
-    const totalAntecipadoBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE antecipado = 1", "data_nf", true);
+    const totalAntecipadoBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.antecipado = 1", "v.data_nf", true);
     const totalAntecipadoBrutoRow = db.prepare(totalAntecipadoBrutoQuery.sql).get(...totalAntecipadoBrutoQuery.params) as { total: number | null };
 
     // Complementary values
-    const totalComplementarQuery = applyDateFilter("SELECT sum(total) as total FROM viagens WHERE parent_cte_id IS NOT NULL", "data_nf", true);
+    const totalComplementarQuery = applyFilters("SELECT sum(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.parent_cte_id IS NOT NULL", "v.data_nf", true);
     const totalComplementarRow = db.prepare(totalComplementarQuery.sql).get(...totalComplementarQuery.params) as { total: number | null };
 
-    const totalComplementarBrutoQuery = applyDateFilter("SELECT sum(CASE WHEN frete IS NOT NULL AND frete > 0 THEN frete ELSE total END) as total FROM viagens WHERE parent_cte_id IS NOT NULL", "data_nf", true);
+    const totalComplementarBrutoQuery = applyFilters("SELECT sum(CASE WHEN v.frete IS NOT NULL AND v.frete > 0 THEN v.frete ELSE v.total END) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE v.parent_cte_id IS NOT NULL", "v.data_nf", true);
     const totalComplementarBrutoRow = db.prepare(totalComplementarBrutoQuery.sql).get(...totalComplementarBrutoQuery.params) as { total: number | null };
 
-    const previsaoQuery = applyDateFilter("SELECT COALESCE(data_recebimento, vencimento) as date, sum(total) as value FROM viagens WHERE COALESCE(data_recebimento, vencimento) IS NOT NULL AND status != 'PAGO' AND status != 'RETIDO' AND COALESCE(data_recebimento, vencimento) != ''", "COALESCE(data_recebimento, vencimento)", true);
+    const previsaoQuery = applyFilters("SELECT COALESCE(v.data_recebimento, v.vencimento) as date, sum(v.total) as value FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE COALESCE(v.data_recebimento, v.vencimento) IS NOT NULL AND v.status != 'PAGO' AND v.status != 'RETIDO' AND COALESCE(v.data_recebimento, v.vencimento) != ''", "v.data_nf", true);
     const previsaoRows = db
       .prepare(previsaoQuery.sql + " GROUP BY date ORDER BY date ASC LIMIT 10")
       .all(...previsaoQuery.params) as { date: string; value: number }[];
@@ -173,14 +193,14 @@ async function startServer() {
       };
     });
 
-    let allViagensSql = "SELECT data_nf, total, status FROM viagens";
+    let allViagensSql = "SELECT v.data_nf, v.total, v.status FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id";
     let allViagensParams: any[] = [];
-    if (startDate || endDate) {
-      const q = applyDateFilter(allViagensSql, "data_nf", false);
+    if (startDate || endDate || filial) {
+      const q = applyFilters(allViagensSql, "v.data_nf", false);
       allViagensSql = q.sql;
       allViagensParams = q.params;
     } else {
-      allViagensSql += " WHERE strftime('%Y-%m', data_nf) = strftime('%Y-%m', 'now')";
+      allViagensSql += " WHERE strftime('%Y-%m', v.data_nf) = strftime('%Y-%m', 'now')";
     }
     const allViagensCurrentMonth = db.prepare(allViagensSql).all(...allViagensParams) as { data_nf: string; total: number; status: string }[];
 
@@ -201,6 +221,7 @@ async function startServer() {
     };
 
     allViagensCurrentMonth.forEach((v) => {
+      if (!v.data_nf) return;
       const datePart = v.data_nf.split("T")[0];
       const dayStr = datePart.split("-")[2];
       if (!dayStr) return;
@@ -211,8 +232,8 @@ async function startServer() {
       else if (day <= 20) decIdx = 1;
       else decIdx = 2;
 
-      if (v.status === "PAGO") producaoMensal[decIdx].recebido += v.total || 0;
-      else if (v.status !== "RETIDO") producaoMensal[decIdx].previsto += v.total || 0;
+      if (v.status === "PAGO") _addSafetyValue(producaoMensal, decIdx, "recebido", v.total);
+      else if (v.status !== "RETIDO") _addSafetyValue(producaoMensal, decIdx, "previsto", v.total);
 
       // Semana approx
       const semIdx = Math.ceil(day / 7);
@@ -225,17 +246,29 @@ async function startServer() {
         producaoSemanalObj[semName].previsto += v.total || 0;
     });
 
+    // small helper to avoid TS or key errors dynamically
+    function _addSafetyValue(arr: any[], idx: number, key: string, val: number) {
+      if (arr[idx]) {
+        arr[idx][key] = (arr[idx][key] || 0) + (val || 0);
+      }
+    }
+
     const producaoSemanal = Object.values(producaoSemanalObj);
 
     let prodMotoristasSql = `
       SELECT COALESCE(m.nome, 'Não informado') as motorista_nome, COUNT(v.id) as viagens, SUM(v.total) as total
       FROM viagens v
       LEFT JOIN motoristas m ON v.motorista_id = m.id
-      WHERE (v.status != 'RETIDO' OR v.status IS NULL)
+      WHERE (v.status != 'RETIDO' OR v.status IS NULL) 
+        AND v.parent_cte_id IS NULL 
+        AND v.nota_fiscal IS NOT NULL 
+        AND TRIM(v.nota_fiscal) != '' 
+        AND TRIM(v.nota_fiscal) != '...' 
+        AND TRIM(v.nota_fiscal) != '-'
     `;
     let prodMotoristasParams: any[] = [];
-    if (startDate || endDate) {
-      const q = applyDateFilter(prodMotoristasSql, "v.data_nf", true);
+    if (startDate || endDate || filial) {
+      const q = applyFilters(prodMotoristasSql, "v.data_nf", true);
       prodMotoristasSql = q.sql;
       prodMotoristasParams = q.params;
     } else {
@@ -244,17 +277,24 @@ async function startServer() {
     prodMotoristasSql += " GROUP BY m.nome ORDER BY total DESC";
     const producaoMotoristas = db.prepare(prodMotoristasSql).all(...prodMotoristasParams);
 
-    const filialQuery = applyDateFilter("SELECT COALESCE(filial, 'Não Informada') as name, SUM(total) as value FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
-    const faturamentoPorFilial = db.prepare(filialQuery.sql + " GROUP BY filial ORDER BY value DESC").all(...filialQuery.params);
+    const filialQuery = applyFilters(
+      "SELECT COALESCE(NULLIF(v.filial, ''), NULLIF(m.filial, ''), 'Não Informada') as name, SUM(v.total) as value FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'RETIDO' OR v.status IS NULL)",
+      "v.data_nf",
+      true,
+      false // DO NOT filter the breakdown itself by the chosen filial
+    );
+    const faturamentoPorFilial = db.prepare(
+      filialQuery.sql + " GROUP BY COALESCE(NULLIF(v.filial, ''), NULLIF(m.filial, ''), 'Não Informada') ORDER BY value DESC"
+    ).all(...filialQuery.params);
 
-    const produtoQuery = applyDateFilter("SELECT COALESCE(produto, 'Não Informado') as name, SUM(total) as total, SUM(quantidade) as volume FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
-    const faturamentoPorProduto = db.prepare(produtoQuery.sql + " GROUP BY produto ORDER BY total DESC LIMIT 10").all(...produtoQuery.params);
+    const produtoQuery = applyFilters("SELECT COALESCE(v.produto, 'Não Informado') as name, SUM(v.total) as total, SUM(v.quantidade) as volume FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
+    const faturamentoPorProduto = db.prepare(produtoQuery.sql + " GROUP BY v.produto ORDER BY total DESC LIMIT 10").all(...produtoQuery.params);
 
-    const faturamentoDataQuery = applyDateFilter("SELECT strftime('%d/%m', data_nf) as date, SUM(total) as total, COUNT(*) as fretes FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
-    const faturamentoPorData = db.prepare(faturamentoDataQuery.sql + " GROUP BY data_nf ORDER BY data_nf ASC LIMIT 30").all(...faturamentoDataQuery.params);
+    const faturamentoDataQuery = applyFilters("SELECT strftime('%d/%m', v.data_nf) as date, SUM(v.total) as total, COUNT(*) as fretes FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
+    const faturamentoPorData = db.prepare(faturamentoDataQuery.sql + " GROUP BY v.data_nf ORDER BY v.data_nf ASC LIMIT 30").all(...faturamentoDataQuery.params);
 
-    const rotasQuery = applyDateFilter("SELECT COALESCE(TRIM(coleta), '...') || ' → ' || COALESCE(TRIM(destino), '...') as rota, COUNT(*) as fretes, SUM(total) as total FROM viagens WHERE (status != 'RETIDO' OR status IS NULL)", "data_nf", true);
-    const topRotas = db.prepare(rotasQuery.sql + " GROUP BY TRIM(coleta), TRIM(destino) ORDER BY total DESC LIMIT 15").all(...rotasQuery.params);
+    const rotasQuery = applyFilters("SELECT COALESCE(TRIM(v.coleta), '...') || ' → ' || COALESCE(TRIM(v.destino), '...') as rota, COUNT(*) as fretes, SUM(v.total) as total FROM viagens v LEFT JOIN motoristas m ON v.motorista_id = m.id WHERE (v.status != 'RETIDO' OR v.status IS NULL)", "v.data_nf", true);
+    const topRotas = db.prepare(rotasQuery.sql + " GROUP BY TRIM(v.coleta), TRIM(v.destino) ORDER BY total DESC LIMIT 15").all(...rotasQuery.params);
 
     res.json({
       totalViagens: totalViagens.count,
@@ -283,6 +323,88 @@ async function startServer() {
       faturamentoPorData,
       topRotas,
     });
+  });
+
+  app.get("/api/dashboard/motorista-viagens", (req, res) => {
+    try {
+      const { motorista_nome, startDate, endDate, filial } = req.query as {
+        motorista_nome?: string;
+        startDate?: string;
+        endDate?: string;
+        filial?: string;
+      };
+
+      if (!motorista_nome) {
+        return res.status(400).json({ error: "O nome do motorista é obrigatório." });
+      }
+
+      const applyFiltersLocal = (baseSql: string, dateCol: string = "v.data_nf", hasWhere: boolean = false, includeFilial: boolean = true) => {
+        let sql = baseSql;
+        const params: any[] = [];
+        if (startDate) {
+          sql += (hasWhere ? " AND " : " WHERE ") + `${dateCol} >= ?`;
+          params.push(startDate);
+          hasWhere = true;
+        }
+        if (endDate) {
+          sql += (hasWhere ? " AND " : " WHERE ") + `${dateCol} <= ?`;
+          params.push(endDate);
+          hasWhere = true;
+        }
+        if (filial && includeFilial) {
+          if (filial === "Não Informada") {
+            sql += (hasWhere ? " AND " : " WHERE ") + `(v.filial IS NULL OR v.filial = '') AND (m.filial IS NULL OR m.filial = '')`;
+          } else {
+            sql += (hasWhere ? " AND " : " WHERE ") + `COALESCE(NULLIF(v.filial, ''), NULLIF(m.filial, ''), 'Não Informada') = ?`;
+            params.push(filial);
+          }
+          hasWhere = true;
+        }
+        return { sql, params };
+      };
+
+      let baseSql = `
+        SELECT v.*, COALESCE(m.nome, 'Não informado') as motorista_nome, c.razao_social as cliente_nome
+        FROM viagens v
+        LEFT JOIN motoristas m ON v.motorista_id = m.id
+        LEFT JOIN clientes c ON v.cliente_id = c.id
+      `;
+
+      let hasWhere = false;
+      let paramsLocal: any[] = [];
+
+      if (motorista_nome === "Não informado") {
+        baseSql += " WHERE (m.nome IS NULL OR m.nome = '')";
+        hasWhere = true;
+      } else {
+        baseSql += " WHERE m.nome = ?";
+        paramsLocal.push(motorista_nome);
+        hasWhere = true;
+      }
+
+      baseSql += ` AND (v.status != 'RETIDO' OR v.status IS NULL) 
+        AND v.parent_cte_id IS NULL 
+        AND v.nota_fiscal IS NOT NULL 
+        AND TRIM(v.nota_fiscal) != '' 
+        AND TRIM(v.nota_fiscal) != '...' 
+        AND TRIM(v.nota_fiscal) != '-'`;
+
+      const q = applyFiltersLocal(baseSql, "v.data_nf", hasWhere);
+      
+      let finalSql = q.sql;
+      let finalParams = [...paramsLocal, ...q.params];
+
+      if (!startDate && !endDate && !filial) {
+        finalSql += " AND strftime('%Y-%m', v.data_nf) = strftime('%Y-%m', 'now')";
+      }
+
+      finalSql += " ORDER BY v.data_nf DESC, v.id DESC";
+
+      const rows = db.prepare(finalSql).all(...finalParams);
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
   app.get("/api/rotas/resumo", (req, res) => {
@@ -332,16 +454,46 @@ async function startServer() {
       `);
       const stats = db.prepare(statsQuery.sql).get(...statsQuery.params) as any;
 
-      // 2. Top Clients
+      // 2. Top Clients (respecting active Economic Groups)
       const clientesQuery = applyFilters(`
         SELECT 
           COALESCE(c.razao_social, 'Não Informado') as cliente_nome,
+          c.cnpj as cliente_cnpj,
           COUNT(*) as viagens,
           SUM(v.total) as total_val
         FROM viagens v
         LEFT JOIN clientes c ON v.cliente_id = c.id
       `, "v.data_nf", false);
-      const clientes = db.prepare(clientesQuery.sql + " GROUP BY cliente_nome ORDER BY total_val DESC LIMIT 5").all(...clientesQuery.params);
+      const rawClientes = db.prepare(clientesQuery.sql + " GROUP BY v.cliente_id, c.razao_social, c.cnpj").all(...clientesQuery.params) as any[];
+
+      // Load active economic groups to map
+      const activeGroups = db.prepare("SELECT * FROM grupos_economicos WHERE ativo = 1").all() as any[];
+      const parsedGroups = activeGroups.map(g => ({
+        ...g,
+        cnpjs: g.cnpjs ? JSON.parse(g.cnpjs) : []
+      }));
+
+      const groupedClientsMap: Record<string, { cliente_nome: string; viagens: number; total_val: number }> = {};
+      
+      rawClientes.forEach(rc => {
+        const cnpjClean = rc.cliente_cnpj ? rc.cliente_cnpj.replace(/\D/g, "") : "";
+        const matchedGrp = parsedGroups.find(g => g.cnpjs.some((c: any) => c.cnpj.replace(/\D/g, "") === cnpjClean));
+        
+        const keyName = matchedGrp ? matchedGrp.nome : rc.cliente_nome;
+        if (!groupedClientsMap[keyName]) {
+          groupedClientsMap[keyName] = {
+            cliente_nome: keyName,
+            viagens: 0,
+            total_val: 0
+          };
+        }
+        groupedClientsMap[keyName].viagens += rc.viagens;
+        groupedClientsMap[keyName].total_val += rc.total_val;
+      });
+
+      const clientes = Object.values(groupedClientsMap)
+        .sort((a, b) => b.total_val - a.total_val)
+        .slice(0, 5);
 
       // 3. Top Drivers
       const motoristasQuery = applyFilters(`
@@ -473,6 +625,7 @@ async function startServer() {
         v.cte, 
         v.cliente_id, 
         c.razao_social as cliente_nome,
+        c.cnpj as cliente_cnpj,
         v.total as value, 
         v.status,
         v.data_pagamento,
@@ -492,7 +645,7 @@ async function startServer() {
         let calculatedVencimento = item.vencimento;
         
         // Use updated dynamic logic to recalculate vencimento if client rule exists
-        const dynamicVencimento = calcularRecebimentoForCliente(db, item.data_emissao_cte, item.cliente_id);
+        const dynamicVencimento = calcularVencimentoForCliente(db, item.data_emissao_cte || item.data_nf, item.cliente_id);
         if (dynamicVencimento) {
             calculatedVencimento = dynamicVencimento;
         }
@@ -505,9 +658,11 @@ async function startServer() {
           situacao:
             item.status === "PAGO"
               ? "Pago"
-              : date < today
-                ? "Atrasado"
-                : "Pendente",
+              : item.status === "RETIDO"
+                ? "Retido"
+                : date < today
+                  ? "Atrasado"
+                  : "Pendente",
         };
     });
 
@@ -612,72 +767,79 @@ async function startServer() {
     }
   });
 
-function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | undefined, clienteId: any): string | null {
-  if (!dataEmissaoCte || !clienteId) {
-    return null;
-  }
-  
-  const cliente = db.prepare("SELECT * FROM clientes WHERE id = ?").get(clienteId) as any;
-  if (!cliente) {
-    return null;
-  }
-  
-  const isQuinzenal = cliente.pagamento_quinzenal === 1 || cliente.tipo_vencimento === "QUINZENA" || cliente.tipo_vencimento === "QUINZENAL";
-  const isDescarga = cliente.tipo_vencimento === "DESCARGA";
-  const isPersonalizado = cliente.tipo_vencimento === "PERSONALIZADO";
-  
-  if (isQuinzenal) {
-    // ... existing logic ...
-    return null;
-  }
-  
-  if (isPersonalizado && cliente.personalizado_inicio && cliente.personalizado_fim) {
-    const cleanDate = dataEmissaoCte.substring(0, 10);
-    const parts = cleanDate.split("-");
-    if (parts.length === 3) {
-      const year = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10);
-      const day = parseInt(parts[2], 10);
-      
-      if (!isNaN(year) && !isNaN(month) && !isNaN(day)) {
-        // Assume interval is day start to end, and target day is just next payment available
-        // Need to define payment day rule for customized rule? The request implies grouping and then a payment day.
-        // If not mentioned, assume next month + 10th or similar? 
-        // Example: de 16 a 25 pagamento dia 05
-        // Maybe store payment day in another field? Or assume just a fixed day if in range?
-        // Let's assume a default payment day or if client has another field? 
-        // Actually, just implement a logic example as requested: "de 16 a 25 pagamento dia 05"
-        // Without more info, I will hardcode example and advise user.
-        
-        let targetDay = cliente.personalizado_vencimento || 10;
-        let targetMonth = month + 1;
-        let targetYear = year;
-        
-        if (day >= cliente.personalizado_inicio && day <= cliente.personalizado_fim) {
-           targetDay = cliente.personalizado_vencimento || 5; 
-        } else {
-           // If not in range, what should the date be?
-           // The user just said "de 16 a 25 pagamento dia 05"
-           // Let's assume another payment day if it is outside range? Or maybe it's just the same?
-           // The prompt just says "quando personalizado modifique a data de pagamento".
-           // I'll stick with the default vencimento for now if not in range.
-           targetDay = cliente.personalizado_vencimento || 15;
-        }
-        
-        if (targetMonth > 12) {
-          targetMonth = 1;
-          targetYear++;
-        }
-        
-        const fmtMonth = targetMonth.toString().padStart(2, "0");
-        const fmtDay = targetDay.toString().padStart(2, "0");
-        return `${targetYear}-${fmtMonth}-${fmtDay}`;
-      }
+function calcularPersonalizado(cliente: any, day: number, month: number, year: number): string | null {
+  let rules: any[] = [];
+  if (cliente.regras_personalizadas) {
+    try {
+      rules = typeof cliente.regras_personalizadas === 'string'
+        ? JSON.parse(cliente.regras_personalizadas)
+        : cliente.regras_personalizadas;
+    } catch (e) {
+      console.error("Error parsing rules:", e);
     }
   }
 
-  if (isDescarga) {
-    // ... existing logic ...
+  if (!Array.isArray(rules) || rules.length === 0) {
+    if (cliente.personalizado_inicio && cliente.personalizado_vencimento) {
+      rules = [{
+        inicio: parseInt(cliente.personalizado_inicio),
+        fim: parseInt(cliente.personalizado_fim),
+        vencimento: parseInt(cliente.personalizado_vencimento),
+        referencia_mes: 'mes_seguinte'
+      }];
+    }
+  }
+
+  if (Array.isArray(rules)) {
+    for (const rule of rules) {
+      const start = parseInt(rule.inicio);
+      const end = parseInt(rule.fim);
+      const payDay = parseInt(rule.vencimento);
+
+      if (!isNaN(start) && !isNaN(end) && !isNaN(payDay)) {
+        let isMatch = false;
+        if (start <= end) {
+          if (day >= start && day <= end) isMatch = true;
+        } else {
+          if (day >= start || day <= end) isMatch = true;
+        }
+
+        if (isMatch) {
+          let pMonth = month;
+          let pYear = year;
+          const ref = rule.referencia_mes || 'mes_seguinte';
+
+          if (ref === 'mesmo_mes') {
+            pMonth = month;
+          } else if (ref === 'mes_seguinte') {
+            pMonth = month + 1;
+          } else if (ref === 'mes_fim_intervalo') {
+            if (start > end) {
+              if (day >= start) {
+                pMonth = month + 1;
+              } else {
+                pMonth = month;
+              }
+            } else {
+              pMonth = month;
+            }
+          }
+
+          if (pMonth > 12) {
+            pMonth = 1;
+            pYear += 1;
+          }
+          const v = new Date(pYear, pMonth - 1, payDay);
+          return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | undefined, clienteId: any): string | null {
+  if (!dataEmissaoCte) {
     return null;
   }
   
@@ -694,24 +856,145 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
   if (isNaN(year) || isNaN(month) || isNaN(day)) {
     return null;
   }
-  
-  let nextMonth = month + 1;
-  let nextYear = year;
-  if (nextMonth > 12) {
-    nextMonth = 1;
-    nextYear += 1;
+
+  if (clienteId) {
+    const cliente = db.prepare("SELECT tipo_vencimento, regras_personalizadas, personalizado_inicio, personalizado_fim, personalizado_vencimento, vencimento_igual_previsao, dias_vencimento, quinzena_dia_15, quinzena_dia_31 FROM clientes WHERE id = ?").get(clienteId) as any;
+    if (cliente && (cliente.vencimento_igual_previsao === 1 || cliente.vencimento_igual_previsao === true)) {
+      let vencimentoCalculado = null;
+      if (cliente.tipo_vencimento === 'PERSONALIZADO') {
+        vencimentoCalculado = calcularPersonalizado(cliente, day, month, year);
+      }
+      
+      if (!vencimentoCalculado) {
+        const tipo = cliente.tipo_vencimento || 'DIAS';
+        if (tipo === 'DIAS') {
+          const dias = cliente.dias_vencimento !== null && cliente.dias_vencimento !== undefined && cliente.dias_vencimento !== ""
+            ? Number(cliente.dias_vencimento)
+            : 0;
+          const date = new Date(year, month - 1, day);
+          date.setDate(date.getDate() + dias);
+          const yyyy = date.getFullYear();
+          const mm = String(date.getMonth() + 1).padStart(2, '0');
+          const dd = String(date.getDate()).padStart(2, '0');
+          vencimentoCalculado = `${yyyy}-${mm}-${dd}`;
+        } else if (tipo === 'QUINZENA' && cliente.quinzena_dia_15 && cliente.quinzena_dia_31) {
+          let pMonth = month;
+          let pYear = year;
+          if (pMonth > 11) {
+            pMonth = 0;
+            pYear += 1;
+          }
+          if (day >= 1 && day <= 15) {
+            const v = new Date(pYear, pMonth - 1, cliente.quinzena_dia_15);
+            vencimentoCalculado = `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+          } else if (day >= 16 && day <= 31) {
+            const v = new Date(pYear, pMonth - 1, cliente.quinzena_dia_31);
+            vencimentoCalculado = `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+          }
+        }
+      }
+      if (vencimentoCalculado) {
+        return vencimentoCalculado;
+      }
+    }
   }
   
+  let targetYear = year;
+  let targetMonth = month;
   let targetDay = 21;
+
   if (day >= 1 && day <= 10) {
     targetDay = 21;
+    targetMonth = month;
+    targetYear = year;
   } else if (day >= 11 && day <= 20) {
     targetDay = 1;
+    targetMonth = month + 1;
+    if (targetMonth > 12) {
+      targetMonth = 1;
+      targetYear += 1;
+    }
   } else {
     targetDay = 11;
+    targetMonth = month + 1;
+    if (targetMonth > 12) {
+      targetMonth = 1;
+      targetYear += 1;
+    }
   }
   
-  return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+  return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+function calcularVencimentoForCliente(db: any, dataEmissao: string | null | undefined, clienteId: any): string | null {
+  if (!dataEmissao || !clienteId) {
+    return null;
+  }
+  
+  const cliente = db.prepare("SELECT tipo_vencimento, dias_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, regras_personalizadas, vencimento_igual_previsao FROM clientes WHERE id = ?").get(clienteId) as any;
+  if (!cliente) {
+    return null;
+  }
+
+  const cleanDate = dataEmissao.substring(0, 10);
+  const parts = cleanDate.split("-");
+  if (parts.length !== 3) {
+    return null;
+  }
+
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  const day = parseInt(parts[2], 10);
+
+  if (isNaN(year) || isNaN(month) || isNaN(day)) {
+    return null;
+  }
+
+  if (cliente.tipo_vencimento === 'PERSONALIZADO') {
+    const customDate = calcularPersonalizado(cliente, day, month, year);
+    if (customDate) return customDate;
+  }
+
+  const tipo = cliente.tipo_vencimento || 'DIAS';
+
+  if (tipo === 'DIAS') {
+    const dias = cliente.dias_vencimento !== null && cliente.dias_vencimento !== undefined && cliente.dias_vencimento !== ""
+      ? Number(cliente.dias_vencimento)
+      : 0;
+    const date = new Date(year, month - 1, day);
+    date.setDate(date.getDate() + dias);
+    const yyyy = date.getFullYear();
+    const mm = String(date.getMonth() + 1).padStart(2, '0');
+    const dd = String(date.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  if (tipo === 'QUINZENA' && cliente.quinzena_dia_15 && cliente.quinzena_dia_31) {
+    let pMonth = month;
+    let pYear = year;
+    if (pMonth > 11) {
+      pMonth = 0;
+      pYear += 1;
+    }
+    if (day >= 1 && day <= 15) {
+      const v = new Date(pYear, pMonth, Number(cliente.quinzena_dia_15));
+      return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+    } else {
+      const v = new Date(pYear, pMonth, Number(cliente.quinzena_dia_31));
+      return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+    }
+  }
+
+  // Fallback
+  const dias = cliente.dias_vencimento !== null && cliente.dias_vencimento !== undefined && cliente.dias_vencimento !== ""
+    ? Number(cliente.dias_vencimento)
+    : 30;
+  const date = new Date(year, month - 1, day);
+  date.setDate(date.getDate() + dias);
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
   app.get("/api/viagens/diag-duplicate-complements/count", (req, res) => {
@@ -860,6 +1143,25 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       res.json({ success: true, totalDeleted, details });
     } catch (err: any) {
       console.error("Erro na auto-resolução de complementares:", err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/viagens/motorista/:nome", (req, res) => {
+    try {
+      const nome = req.params.nome;
+      const viagens = db
+        .prepare(`
+          SELECT v.*, m.nome as motorista_nome, c.razao_social as cliente_nome
+          FROM viagens v
+          LEFT JOIN motoristas m ON v.motorista_id = m.id
+          LEFT JOIN clientes c ON v.cliente_id = c.id
+          WHERE m.nome = ?
+          ORDER BY v.data_nf DESC, v.cte DESC
+        `)
+        .all(nome);
+      res.json(viagens);
+    } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
   });
@@ -1088,7 +1390,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         "INSERT INTO motoristas (nome, cm, placas_carretas, ativo) VALUES (?, ?, ?, 1)",
       );
       const getMotoristaByName = db.prepare(
-        "SELECT id, cm, placas_carretas FROM motoristas WHERE nome = ?",
+        "SELECT id, cm, placas_carretas, filial FROM motoristas WHERE nome = ?",
       );
       const updateMotoristaProfile = db.prepare(
         "UPDATE motoristas SET ativo = 1, cm = COALESCE(?, cm), placas_carretas = COALESCE(?, placas_carretas) WHERE id = ?",
@@ -1104,52 +1406,40 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
           motorista_id, cliente_id, vencimento, status, placas_carretas,
           coleta, destino, produto, cm,
           quantidade, tarifa_m3, icms, percentual_icms,
-          data_emissao_cte, data_recebimento, observacoes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          data_emissao_cte, data_recebimento, observacoes, filial
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const transaction = db.transaction((viagensItems) => {
         let currentCte = null;
         try {
-          for (const item of viagensItems) {
+          // Sort items so that parent/original CT-es are indexed/processed first,
+          // ensuring that when we process complementary CT-es, the root is already in the database.
+          const sortedItems = [...viagensItems].sort((a, b) => {
+            const aComp = a.is_supplementary || a.referenced_chave_cte ? 1 : 0;
+            const bComp = b.is_supplementary || b.referenced_chave_cte ? 1 : 0;
+            return aComp - bComp;
+          });
+
+          for (const item of sortedItems) {
             currentCte = item.cte;
             if (item.cte) {
-              const isExcluded = db.prepare("SELECT id FROM viagens_excluidas WHERE cte = ?").get(item.cte);
-              if (isExcluded) {
-                continue;
-              }
+              // Se o CT-e estava na lista de excluídos/cancelados, removemos do histórico de exclusão
+              // para permitir que o usuário faça a re-importação do XML com sucesso.
+              db.prepare("DELETE FROM viagens_excluidas WHERE cte = ?").run(item.cte);
             }
             let cliente_id = null;
             if (item.cliente && item.cliente.cnpj) {
               const row = getClienteByCnpj.get(item.cliente.cnpj) as any;
               if (row) {
                 cliente_id = row.id;
-                if (item.nova_regra_tipo) {
-                  db.prepare(`
-                    UPDATE clientes SET 
-                     tipo_vencimento = ?, 
-                     dias_vencimento = ?, 
-                     quinzena_dia_15 = ?, 
-                     quinzena_dia_31 = ?,
-                     personalizado_inicio = ?,
-                     personalizado_fim = ?,
-                     personalizado_vencimento = ?
-                    WHERE id = ?
-                  `).run(
-                    item.nova_regra_tipo, 
-                    item.nova_regra_dias || null, 
-                    item.nova_regra_quinzena_dia_15 || null, 
-                    item.nova_regra_quinzena_dia_31 || null, 
-                    item.nova_regra_personalizado_inicio || null,
-                    item.nova_regra_personalizado_fim || null,
-                    item.nova_regra_personalizado_vencimento || null,
-                    cliente_id
-                  );
-                }
+                // DO NOT update rules of existing clients!
+                // All re-editions of client rules will be done manually on the Clientes page.
               } else {
+                const pagamento_quinzenal = item.nova_regra_tipo === "QUINZENA" ? 1 : 0;
                 const insertCliente = db.prepare(`
-                  INSERT INTO clientes (razao_social, cnpj, tipo_vencimento, dias_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, ativo) 
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                  INSERT INTO clientes (razao_social, cnpj, tipo_vencimento, dias_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, pagamento_quinzenal, ativo) 
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 `);
                 const result = insertCliente.run(
                    item.cliente.razao_social || "Desconhecido",
@@ -1160,17 +1450,20 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
                    item.nova_regra_quinzena_dia_31 || null,
                    item.nova_regra_personalizado_inicio || null,
                    item.nova_regra_personalizado_fim || null,
-                   item.nova_regra_personalizado_vencimento || null
+                   item.nova_regra_personalizado_vencimento || null,
+                   pagamento_quinzenal
                 );
                 cliente_id = result.lastInsertRowid;
               }
             }
 
             let motorista_id = null;
+            let motorista_filial = 'WORK-ES';
             if (item.motorista_nome) {
               const row = getMotoristaByName.get(item.motorista_nome) as any;
               if (row) {
                 motorista_id = row.id;
+                motorista_filial = row.filial || 'WORK-ES';
                 if (item.cm || item.placas_carretas) {
                   updateMotoristaProfile.run(item.cm || row.cm, item.placas_carretas || row.placas_carretas, motorista_id);
                 } else {
@@ -1179,6 +1472,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
               } else {
                 const result = insertMotorista.run(item.motorista_nome, item.cm || null, item.placas_carretas || null);
                 motorista_id = result.lastInsertRowid;
+                motorista_filial = 'WORK-ES';
               }
             }
 
@@ -1187,11 +1481,14 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
             }
 
             const data_emissao_cte = item.data_emissao_cte || null;
-            const data_recebimento = calcularRecebimentoForCliente(db, data_emissao_cte, cliente_id);
+            const data_recebimento = item.previsao || calcularRecebimentoForCliente(db, data_emissao_cte, cliente_id);
+            const vencimento = item.vencimento || calcularVencimentoForCliente(db, data_emissao_cte || item.data_nf, cliente_id);
+
+            const itemIsComplemento = !!(item.is_complemento || item.is_supplementary);
 
             // Delete old CT-e if option 3 (substituto) was selected
             let xmlComplementosToTransfer: { id: number; cte: number }[] = [];
-            if (item.is_complemento && item.parent_cte_id && item.substitute_id) {
+            if (itemIsComplemento && item.parent_cte_id && item.substitute_id) {
               // Option 2: substituting a complementar -> Delete ALL pre-existing complementars to guarantee exactly ONE
               try {
                 db.prepare("DELETE FROM viagens WHERE parent_cte_id = ?").run(item.parent_cte_id);
@@ -1207,9 +1504,24 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
               db.prepare("DELETE FROM viagens WHERE id = ?").run(item.substitute_id);
             }
 
-            const parent_cte_id = item.is_complemento ? (item.parent_cte_id || null) : null;
+            let parent_cte_id = itemIsComplemento ? (item.parent_cte_id || null) : null;
+            let is_complemento = itemIsComplemento;
+
+            // Auto-associate parent_cte_id by referenced_chave_cte if parents exist in database
+            const refKey = item.referenced_chave_cte || "";
+            if (!parent_cte_id && refKey) {
+              const parentRow = db.prepare("SELECT id, nota_fiscal FROM viagens WHERE chave_cte = ?").get(refKey) as { id: number, nota_fiscal: string } | undefined;
+              if (parentRow) {
+                parent_cte_id = parentRow.id;
+                is_complemento = true;
+                if (!item.nota_fiscal && parentRow.nota_fiscal) {
+                  item.nota_fiscal = parentRow.nota_fiscal;
+                }
+              }
+            }
+
             let observacoes = item.observacoes || null;
-            if (item.is_complemento && item.parent_cte_id) {
+            if (is_complemento && parent_cte_id) {
               observacoes = observacoes 
                 ? `COMPLEMENTO DO CT-E\n${observacoes}`
                 : `COMPLEMENTO DO CT-E`;
@@ -1225,7 +1537,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
               item.frete || 0,
               motorista_id,
               cliente_id,
-              item.vencimento || null,
+              vencimento || null,
               item.placas_carretas || null,
               item.coleta || null,
               item.destino || null,
@@ -1237,7 +1549,8 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
               item.percentual_icms || 0,
               data_emissao_cte,
               data_recebimento,
-              observacoes
+              observacoes,
+              motorista_filial
             );
 
             const newViagemId = runResult.lastInsertRowid;
@@ -1281,7 +1594,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
                 "SUBSTITUIÇÃO DE CT-E", 
                 `Este registro substituiu o CT-e anterior nº ${item.cte} (ID anterior: ${item.substitute_id}) que havia sido cadastrado originalmente.`
               );
-            } else if (item.is_complemento && item.parent_cte_id) {
+            } else if (itemIsComplemento && item.parent_cte_id) {
               db.prepare(`
                 INSERT INTO viagem_historico (viagem_id, motivo, detalhes) 
                 VALUES (?, ?, ?)
@@ -1351,7 +1664,13 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       }
 
       const data_emissao_cte = data.data_emissao_cte || null;
-      const data_recebimento = calcularRecebimentoForCliente(db, data_emissao_cte, data.cliente_id);
+      const data_recebimento = data.data_recebimento !== undefined && data.data_recebimento !== null && data.data_recebimento !== ""
+        ? data.data_recebimento 
+        : calcularRecebimentoForCliente(db, data_emissao_cte, data.cliente_id);
+
+      const vencimento = data.vencimento !== undefined && data.vencimento !== null && data.vencimento !== ""
+        ? data.vencimento
+        : calcularVencimentoForCliente(db, data_emissao_cte || data.data_nf, data.cliente_id);
 
       let manualComplementosToTransfer: { id: number; cte: number }[] = [];
       if (data.is_complemento && data.parent_cte_id && data.substitute_id) {
@@ -1413,7 +1732,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         total: data.total || null,
         percentual_icms: data.percentual_icms || null,
         filial: data.filial || null,
-        vencimento: data.vencimento || null,
+        vencimento: vencimento,
         observacoes: observacoes,
         data_emissao_cte: data_emissao_cte,
         data_recebimento: data_recebimento,
@@ -1552,8 +1871,13 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         ? data.data_recebimento 
         : calcularRecebimentoForCliente(db, data_emissao_cte, data.cliente_id);
 
+      const vencimento = data.vencimento !== undefined && data.vencimento !== null && data.vencimento !== ""
+        ? data.vencimento
+        : calcularVencimentoForCliente(db, data_emissao_cte || data.data_nf, data.cliente_id);
+
       const stmt = db.prepare(`
         UPDATE viagens SET
+          parent_cte_id = @parent_cte_id,
           data_nf = @data_nf, nota_fiscal = @nota_fiscal, cte = @cte, chave_cte = @chave_cte, status = @status,
           motorista_id = @motorista_id, cm = @cm, placas_carretas = @placas_carretas,
           cliente_id = @cliente_id, coleta = @coleta, destino = @destino, produto = @produto,
@@ -1569,6 +1893,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
 
       const info = stmt.run({
         id,
+        parent_cte_id: data.parent_cte_id ? parseInt(data.parent_cte_id) : null,
         data_nf: data.data_nf || null,
         nota_fiscal: data.nota_fiscal || null,
         cte: data.cte || null,
@@ -1588,12 +1913,30 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         total: data.total || null,
         percentual_icms: data.percentual_icms || null,
         filial: data.filial || null,
-        vencimento: data.vencimento || null,
+        vencimento: vencimento,
         observacoes: data.observacoes || null,
         data_emissao_cte: data_emissao_cte,
         data_recebimento: data_recebimento,
         data_pagamento: data.data_pagamento !== undefined ? data.data_pagamento : (currentViagem ? (currentViagem as any).data_pagamento : null),
       });
+
+      if (data.child_cte_ids !== undefined && Array.isArray(data.child_cte_ids)) {
+        if (data.child_cte_ids.length > 0) {
+          const placeholders = data.child_cte_ids.map(() => "?").join(",");
+          db.prepare(`
+            UPDATE viagens 
+            SET parent_cte_id = NULL 
+            WHERE parent_cte_id = ? AND id NOT IN (${placeholders})
+          `).run(id, ...data.child_cte_ids);
+
+          const updateChildStmt = db.prepare("UPDATE viagens SET parent_cte_id = ? WHERE id = ?");
+          for (const childId of data.child_cte_ids) {
+            updateChildStmt.run(id, childId);
+          }
+        } else {
+          db.prepare("UPDATE viagens SET parent_cte_id = NULL WHERE parent_cte_id = ?").run(id);
+        }
+      }
 
       if (info.changes > 0) {
         const detalhes = JSON.stringify({
@@ -1977,6 +2320,61 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     }
   });
 
+  app.get("/api/filiais", (req, res) => {
+    try {
+      const filiais = db.prepare("SELECT * FROM filiais ORDER BY nome ASC").all() as { id: number; nome: string; ativo: number }[];
+      res.json(filiais);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/filiais", (req, res) => {
+    try {
+      const { nome } = req.body;
+      if (!nome || !nome.trim()) {
+        return res.status(400).json({ error: "Nome da filial é obrigatório" });
+      }
+      const upperNome = nome.trim().toUpperCase();
+      const stmt = db.prepare("INSERT INTO filiais (nome, ativo) VALUES (?, 1)");
+      const info = stmt.run(upperNome);
+      res.json({ id: info.lastInsertRowid, nome: upperNome, ativo: 1 });
+    } catch (e: any) {
+      if (e.message.includes("UNIQUE")) {
+        return res.status(400).json({ error: "Filial já existe" });
+      }
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.put("/api/filiais/:id", (req, res) => {
+    try {
+      const { nome, ativo } = req.body;
+      const id = req.params.id;
+      if (nome) {
+        const upperNome = nome.trim().toUpperCase();
+        db.prepare("UPDATE filiais SET nome = ?, ativo = ? WHERE id = ?").run(upperNome, ativo !== undefined ? (ativo ? 1 : 0) : 1, id);
+      } else if (ativo !== undefined) {
+        db.prepare("UPDATE filiais SET ativo = ? WHERE id = ?").run(ativo ? 1 : 0, id);
+      }
+      res.json({ success: true });
+    } catch (e: any) {
+      if (e.message.includes("UNIQUE")) {
+        return res.status(400).json({ error: "Filial já existe" });
+      }
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.delete("/api/filiais/:id", (req, res) => {
+    try {
+      db.prepare("DELETE FROM filiais WHERE id = ?").run(req.params.id);
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   app.get("/api/produtos", (req, res) => {
     const produtos = db.prepare("SELECT DISTINCT produto FROM (SELECT nome as produto FROM produtos UNION SELECT DISTINCT produto FROM viagens WHERE produto IS NOT NULL AND produto != '') ORDER BY produto").all() as { produto: string }[];
     res.json(produtos.map(p => p.produto));
@@ -2027,23 +2425,24 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
 
   app.post("/api/motoristas", (req, res) => {
     try {
-      const { nome, cm, placas_carretas } = req.body;
+      const { nome, cm, placas_carretas, filial } = req.body;
       const stmt = db.prepare(`
-        INSERT INTO motoristas (nome, cm, placas_carretas, ativo) 
-        VALUES (?, ?, ?, 1) 
+        INSERT INTO motoristas (nome, cm, placas_carretas, filial, ativo) 
+        VALUES (?, ?, ?, ?, 1) 
         ON CONFLICT(nome) DO UPDATE SET 
           ativo = 1, 
           cm = COALESCE(excluded.cm, motoristas.cm), 
-          placas_carretas = COALESCE(excluded.placas_carretas, motoristas.placas_carretas)
+          placas_carretas = COALESCE(excluded.placas_carretas, motoristas.placas_carretas),
+          filial = COALESCE(excluded.filial, motoristas.filial)
       `);
-      const info = stmt.run(nome, cm || null, placas_carretas || null);
+      const info = stmt.run(nome, cm || null, placas_carretas || null, filial || null);
       
       let id = info.lastInsertRowid;
       if (id === 0 || Number(id) === 0 || info.changes > 1) {
         const m = db.prepare("SELECT id FROM motoristas WHERE nome = ?").get(nome) as any;
         id = m.id;
       }
-      res.json({ id, nome, cm, placas_carretas, ativo: 1 });
+      res.json({ id, nome, cm, placas_carretas, filial, ativo: 1 });
     } catch (e: any) {
       if (e.message.includes("UNIQUE")) {
         return res.status(400).json({ error: "Motorista já existe" });
@@ -2054,8 +2453,8 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
 
   app.put("/api/motoristas/:id", (req, res) => {
     try {
-      const { nome, cm, placas_carretas, ativo } = req.body;
-      db.prepare("UPDATE motoristas SET nome = ?, cm = ?, placas_carretas = ?, ativo = ? WHERE id = ?").run(nome, cm || null, placas_carretas || null, ativo === false ? 0 : 1, req.params.id);
+      const { nome, cm, placas_carretas, filial, ativo } = req.body;
+      db.prepare("UPDATE motoristas SET nome = ?, cm = ?, placas_carretas = ?, filial = ?, ativo = ? WHERE id = ?").run(nome, cm || null, placas_carretas || null, filial || null, ativo === false ? 0 : 1, req.params.id);
       res.json({ success: true });
     } catch (e: any) {
       if (e.message.includes("UNIQUE")) {
@@ -2079,7 +2478,7 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     try {
       const motoristas = db
         .prepare(`
-          SELECT DISTINCT m.id, m.nome, m.cm, m.placas_carretas, m.ativo
+          SELECT DISTINCT m.id, m.nome, m.cm, m.placas_carretas, m.filial, m.ativo
           FROM motoristas m
           INNER JOIN viagens v ON m.id = v.motorista_id
           WHERE m.ativo = 1
@@ -2182,11 +2581,12 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
 
   app.post("/api/clientes", (req, res) => {
     try {
-      const { razao_social, cnpj, filial, dias_vencimento, contatos, tipo_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, pagamento_quinzenal } = req.body;
+      const { razao_social, cnpj, filial, dias_vencimento, contatos, tipo_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, regras_personalizadas, pagamento_quinzenal, vencimento_igual_previsao } = req.body;
+      const regras_json = (regras_personalizadas && Array.isArray(regras_personalizadas)) ? JSON.stringify(regras_personalizadas) : (typeof regras_personalizadas === 'string' ? regras_personalizadas : null);
       const stmt = db.prepare(
-        "INSERT INTO clientes (razao_social, cnpj, filial, dias_vencimento, tipo_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, pagamento_quinzenal, ativo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+        "INSERT INTO clientes (razao_social, cnpj, filial, dias_vencimento, tipo_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, regras_personalizadas, pagamento_quinzenal, vencimento_igual_previsao, ativo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
       );
-      const info = stmt.run(razao_social, cnpj, filial, dias_vencimento || null, tipo_vencimento || 'DIAS', quinzena_dia_15 || null, quinzena_dia_31 || null, personalizado_inicio || null, personalizado_fim || null, personalizado_vencimento || null, pagamento_quinzenal ? 1 : 0);
+      const info = stmt.run(razao_social, cnpj, filial, dias_vencimento || null, tipo_vencimento || 'DIAS', quinzena_dia_15 || null, quinzena_dia_31 || null, personalizado_inicio || null, personalizado_fim || null, personalizado_vencimento || null, regras_json, pagamento_quinzenal ? 1 : 0, vencimento_igual_previsao ? 1 : 0);
 
       if (contatos && Array.isArray(contatos)) {
         const insertContato = db.prepare(
@@ -2209,12 +2609,13 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
   app.put("/api/clientes/:id", (req, res) => {
     try {
       const { id } = req.params;
-      const { razao_social, cnpj, filial, dias_vencimento, ativo, contatos, tipo_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, pagamento_quinzenal } = req.body;
+      const { razao_social, cnpj, filial, dias_vencimento, ativo, contatos, tipo_vencimento, quinzena_dia_15, quinzena_dia_31, personalizado_inicio, personalizado_fim, personalizado_vencimento, regras_personalizadas, pagamento_quinzenal, vencimento_igual_previsao } = req.body;
+      const regras_json = (regras_personalizadas && Array.isArray(regras_personalizadas)) ? JSON.stringify(regras_personalizadas) : (typeof regras_personalizadas === 'string' ? regras_personalizadas : null);
 
       const stmt = db.prepare(
-        "UPDATE clientes SET razao_social = ?, cnpj = ?, filial = ?, dias_vencimento = ?, tipo_vencimento = ?, quinzena_dia_15 = ?, quinzena_dia_31 = ?, personalizado_inicio = ?, personalizado_fim = ?, personalizado_vencimento = ?, pagamento_quinzenal = ?, ativo = ? WHERE id = ?",
+        "UPDATE clientes SET razao_social = ?, cnpj = ?, filial = ?, dias_vencimento = ?, tipo_vencimento = ?, quinzena_dia_15 = ?, quinzena_dia_31 = ?, personalizado_inicio = ?, personalizado_fim = ?, personalizado_vencimento = ?, regras_personalizadas = ?, pagamento_quinzenal = ?, vencimento_igual_previsao = ?, ativo = ? WHERE id = ?",
       );
-      stmt.run(razao_social, cnpj, filial, dias_vencimento || null, tipo_vencimento || 'DIAS', quinzena_dia_15 || null, quinzena_dia_31 || null, personalizado_inicio || null, personalizado_fim || null, personalizado_vencimento || null, pagamento_quinzenal ? 1 : 0, ativo !== undefined ? ativo : 1, id);
+      stmt.run(razao_social, cnpj, filial, dias_vencimento || null, tipo_vencimento || 'DIAS', quinzena_dia_15 || null, quinzena_dia_31 || null, personalizado_inicio || null, personalizado_fim || null, personalizado_vencimento || null, regras_json, pagamento_quinzenal ? 1 : 0, vencimento_igual_previsao ? 1 : 0, ativo !== undefined ? ativo : 1, id);
 
       // Simple array update: delete old and insert new
       if (contatos && Array.isArray(contatos)) {
@@ -2227,6 +2628,21 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
             insertContato.run(id, c.nome, c.email);
           }
         }
+      }
+
+      // Recalculate and apply new rules to all viagens of this client immediately
+      const viagens = db.prepare(
+        "SELECT id, data_emissao_cte, data_nf FROM viagens WHERE cliente_id = ?"
+      ).all(id) as any[];
+
+      const updateViagemStmt = db.prepare(
+        "UPDATE viagens SET vencimento = ?, data_recebimento = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+      );
+
+      for (const v of viagens) {
+        const newVencimento = calcularVencimentoForCliente(db, v.data_emissao_cte || v.data_nf, id);
+        const newDataRecebimento = calcularRecebimentoForCliente(db, v.data_emissao_cte, id);
+        updateViagemStmt.run(newVencimento, newDataRecebimento, v.id);
       }
 
       res.json({ success: true });
@@ -2252,6 +2668,79 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: "Erro ao excluir cliente" });
+    }
+  });
+
+  // Endpoints para Grupos Econômicos
+  app.get("/api/grupos-economicos", (req, res) => {
+    try {
+      const list = db.prepare("SELECT * FROM grupos_economicos ORDER BY id DESC").all() as any[];
+      const parsedList = list.map(item => ({
+        ...item,
+        cnpjs: item.cnpjs ? JSON.parse(item.cnpjs) : [],
+        ativo: item.ativo === 1
+      }));
+      res.json(parsedList);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Erro ao buscar grupos econômicos" });
+    }
+  });
+
+  app.post("/api/grupos-economicos", (req, res) => {
+    try {
+      const { nome, observacoes, ativo, cnpjs, criadoPor } = req.body;
+      const nowStr = new Date().toISOString();
+      const stmt = db.prepare(
+        "INSERT INTO grupos_economicos (nome, cnpjs, ativo, observacoes, criadoEm, atualizadoEm, criadoPor) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      );
+      const info = stmt.run(
+        nome,
+        JSON.stringify(cnpjs || []),
+        ativo ? 1 : 0,
+        observacoes || "",
+        nowStr,
+        nowStr,
+        criadoPor || "admin"
+      );
+      res.json({ id: info.lastInsertRowid });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Erro ao criar grupo econômico" });
+    }
+  });
+
+  app.put("/api/grupos-economicos/:id", (req, res) => {
+    try {
+      const { id } = req.params;
+      const { nome, observacoes, ativo, cnpjs } = req.body;
+      const nowStr = new Date().toISOString();
+      const stmt = db.prepare(
+        "UPDATE grupos_economicos SET nome = ?, cnpjs = ?, ativo = ?, observacoes = ?, atualizadoEm = ? WHERE id = ?"
+      );
+      stmt.run(
+        nome,
+        JSON.stringify(cnpjs || []),
+        ativo ? 1 : 0,
+        observacoes || "",
+        nowStr,
+        id
+      );
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Erro ao atualizar grupo econômico" });
+    }
+  });
+
+  app.delete("/api/grupos-economicos/:id", (req, res) => {
+    try {
+      const { id } = req.params;
+      db.prepare("DELETE FROM grupos_economicos WHERE id = ?").run(id);
+      res.json({ success: true });
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Erro ao deletar grupo econômico" });
     }
   });
 
@@ -2351,9 +2840,37 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     }
   });
 
-  app.post("/api/reset-database", (req, res) => {
+  app.post("/api/reset-database", async (req, res) => {
     try {
       const { resetAll, viagens, clientes, motoristas, produtos, faturas, tarifas } = req.body;
+
+      const collectionsToWipe: string[] = [];
+      if (resetAll || viagens) {
+        collectionsToWipe.push("viagens", "viagens_excluidas", "viagem_historico", "historico_status");
+      }
+      if (resetAll || clientes) {
+        collectionsToWipe.push("clientes", "contatos_cliente");
+      }
+      if (resetAll || motoristas) {
+        collectionsToWipe.push("motoristas");
+      }
+      if (resetAll || produtos) {
+        collectionsToWipe.push("produtos");
+      }
+      if (resetAll || faturas) {
+        collectionsToWipe.push("faturas_receber");
+      }
+      if (resetAll || tarifas) {
+        collectionsToWipe.push("tarifas_br");
+      }
+
+      if (collectionsToWipe.length > 0) {
+        try {
+          await clearFirestoreCollections(collectionsToWipe);
+        } catch (clearErr) {
+          console.error("Erro ao limpar coleções do Firestore no reset-database:", clearErr);
+        }
+      }
 
       db.transaction(() => {
         db.prepare("PRAGMA foreign_keys = OFF").run();
@@ -2411,6 +2928,116 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     } catch (err: any) {
       console.error("Erro ao resetar o banco de dados:", err);
       res.status(500).json({ error: "Erro ao resetar o banco de dados: " + err.message });
+    }
+  });
+
+  app.get("/api/database-stats", (req, res) => {
+    try {
+      let dbSize = 0;
+      const dbPath = path.join(process.cwd(), 'database.sqlite');
+      if (fs.existsSync(dbPath)) {
+        dbSize = fs.statSync(dbPath).size;
+      } else if (fs.existsSync('database.sqlite')) {
+        dbSize = fs.statSync('database.sqlite').size;
+      }
+
+      let diskTotal = 0;
+      let diskFree = 0;
+      let diskUsed = 0;
+
+      try {
+        const stdout = execSync("df -Pk .").toString();
+        const lines = stdout.trim().split("\n");
+        if (lines.length >= 2) {
+          const parts = lines[1].replace(/\s+/g, ' ').split(' ');
+          if (parts.length >= 6) {
+            const totalKB = parseInt(parts[1], 10);
+            const usedKB = parseInt(parts[2], 10);
+            const freeKB = parseInt(parts[3], 10);
+
+            diskTotal = totalKB * 1024;
+            diskUsed = usedKB * 1024;
+            diskFree = freeKB * 1024;
+          }
+        }
+      } catch (e: any) {
+        console.error("Erro ao executar df:", e.message);
+      }
+
+      // Safe fallback if disk reading fails
+      if (diskTotal === 0) {
+        diskTotal = 10 * 1024 * 1024 * 1024; // 10 GB
+        diskUsed = dbSize;
+        diskFree = diskTotal - dbSize;
+      }
+
+      // Dynamic table row counts & estimated sizes
+      const tablesToStats = [
+        { table: "viagens", label: "Viagens Realizadas", estSizePerRow: 650 },
+        { table: "produtos", label: "Produtos Transitados", estSizePerRow: 300 },
+        { table: "motoristas", label: "Motoristas Cadastrados", estSizePerRow: 400 },
+        { table: "clientes", label: "Clientes / Remetentes", estSizePerRow: 450 },
+        { table: "tarifas_br", label: "Tarifas de Frete", estSizePerRow: 250 },
+        { table: "faturas_receber", label: "Faturas de Recebíveis", estSizePerRow: 500 },
+        { table: "infracoes", label: "Infrações e Ocorrências", estSizePerRow: 600 },
+        { table: "viagem_historico", label: "Histórico de Auditoria", estSizePerRow: 350 },
+        { table: "usuarios_sistema", label: "Usuários do Painel", estSizePerRow: 200 }
+      ];
+
+      const tableStats = [];
+      let totalRows = 0;
+      let estimatedFirestoreSize = 1024 * 100; // start with ~100kb default template overhead
+
+      for (const t of tablesToStats) {
+        try {
+          const row = db.prepare(`SELECT COUNT(*) as cnt FROM ${t.table}`).get() as any;
+          const count = row ? row.cnt : 0;
+          totalRows += count;
+          const estSize = count * t.estSizePerRow;
+          estimatedFirestoreSize += estSize;
+          
+          tableStats.push({
+            table: t.table,
+            label: t.label,
+            count,
+            estimatedSize: estSize
+          });
+        } catch (e) {
+          tableStats.push({
+            table: t.table,
+            label: t.label,
+            count: 0,
+            estimatedSize: 0
+          });
+        }
+      }
+
+      // Read sync queue status
+      let pendingSyncCount = 0;
+      try {
+        const row = db.prepare(`SELECT COUNT(*) as cnt FROM _sync_queue`).get() as any;
+        pendingSyncCount = row ? row.cnt : 0;
+      } catch (e) {}
+
+      // Real persistent limits definition
+      // 1 GB is the standard free tier allocation of Firebase Firestore on Spark plan
+      const firestoreLimitBytes = 1024 * 1024 * 1024; 
+
+      res.json({
+        success: true,
+        dbSize,
+        diskTotal,
+        diskUsed,
+        diskFree,
+        tableStats,
+        totalRows,
+        pendingSyncCount,
+        firestoreLimitBytes,
+        estimatedFirestoreSize
+      });
+    } catch (err: any) {
+      console.error("Erro ao ler estatísticas do banco:", err);
+      res.status(500).json({ error: "Erro ao ler estatísticas do banco de dados: " + err.message });
     }
   });
 
@@ -2475,11 +3102,39 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     }
   });
 
-  app.post("/api/backup/import", (req, res) => {
+  app.post("/api/backup/import", async (req, res) => {
     try {
       const backupData = req.body;
       if (!backupData) {
         return res.status(400).json({ error: "Nenhum dado recebido para importação." });
+      }
+
+      const tables = [
+        "viagens",
+        "viagens_excluidas",
+        "produtos",
+        "motoristas",
+        "clientes",
+        "contatos_cliente",
+        "tarifas_br",
+        "faturas_receber",
+        "viagem_historico",
+        "historico_status",
+        "infracoes",
+        "usuarios_sistema",
+        "configuracao_relatorios_email",
+        "destinatarios_relatorios_email",
+        "relatorios_enviados_log"
+      ];
+      const tablesToClear = tables.filter(t => backupData[t] !== undefined);
+      
+      // Wipe the existing live Firestore collections first
+      if (tablesToClear.length > 0) {
+        try {
+          await clearFirestoreCollections(tablesToClear);
+        } catch (clearErr) {
+          console.error("Erro ao limpar coleções do Firestore antes de importar backup:", clearErr);
+        }
       }
 
       // Disable foreign keys outside transaction first
@@ -2615,18 +3270,29 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       return v;
     };
 
-    const host = cleanEnvVal(process.env.SMTP_HOST);
-    const portVal = cleanEnvVal(process.env.SMTP_PORT);
-    const port = parseInt(portVal || "587", 10);
-    const user = cleanEnvVal(process.env.SMTP_USER);
-    const pass = cleanEnvVal(process.env.SMTP_PASS);
-    const fromEmail = cleanEnvVal(process.env.SMTP_FROM_EMAIL) || user;
+    // Load dynamic DB config
+    let dbConfig: any = null;
+    try {
+      dbConfig = db.prepare("SELECT * FROM configuracao_relatorios_email LIMIT 1").get();
+    } catch (err) {
+      console.error("[SMTP DB Fetch Error] Fail to query configuracao_relatorios_email:", err);
+    }
 
-    console.log("[SMTP Diagnosis] Parameters read from environment:");
-    console.log("  SMTP_HOST raw:", process.env.SMTP_HOST, "clean:", host);
-    console.log("  SMTP_PORT raw:", process.env.SMTP_PORT, "clean:", portVal, "parsed:", port);
-    console.log("  SMTP_USER raw:", process.env.SMTP_USER ? `[${process.env.SMTP_USER}] (len: ${process.env.SMTP_USER.length})` : "undefined", "clean:", user ? `[${user}] (len: ${user.length})` : "undefined");
-    console.log("  SMTP_PASS raw:", process.env.SMTP_PASS ? `[${process.env.SMTP_PASS[0]}...${process.env.SMTP_PASS[process.env.SMTP_PASS.length - 1]}] (len: ${process.env.SMTP_PASS.length})` : "undefined", "clean:", pass ? `[${pass[0]}...${pass[pass.length - 1]}] (len: ${pass.length})` : "undefined");
+    const host = cleanEnvVal(dbConfig?.smtp_host) || cleanEnvVal(process.env.SMTP_HOST);
+    const portVal = (dbConfig?.smtp_port !== undefined && dbConfig?.smtp_port !== null && String(dbConfig.smtp_port).trim() !== "") 
+      ? String(dbConfig.smtp_port) 
+      : cleanEnvVal(process.env.SMTP_PORT);
+    const port = parseInt(portVal || "587", 10);
+    const user = cleanEnvVal(dbConfig?.smtp_user) || cleanEnvVal(process.env.SMTP_USER);
+    const pass = cleanEnvVal(dbConfig?.smtp_pass) || cleanEnvVal(process.env.SMTP_PASS);
+    const fromEmail = cleanEnvVal(dbConfig?.smtp_from_email) || cleanEnvVal(process.env.SMTP_FROM_EMAIL) || user;
+
+    console.log("[SMTP Diagnosis] Parameters read from (DB or environment):");
+    console.log("  SMTP_HOST: ", host);
+    console.log("  SMTP_PORT: ", port);
+    console.log("  SMTP_USER: ", user);
+    console.log("  SMTP_FROM_EMAIL: ", fromEmail);
+    console.log("  SMTP_PASS length: ", pass?.length ?? 0);
 
     const subject = `Relatório Diário de Faturamento - Work Transportes [${new Date().toLocaleDateString("pt-BR")}]`;
 
@@ -2747,8 +3413,8 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       dailyRows.forEach((row) => {
         const parts = row.data_nf.split("T")[0].split("-");
         const dStr = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : row.data_nf;
-        const valueFormatted = row.total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-        const pct = dailyGoal > 0 ? Math.round((row.total / dailyGoal) * 100) : 0;
+        const valueFormatted = (row.total ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+        const pct = dailyGoal > 0 ? Math.round(((row.total ?? 0) / dailyGoal) * 100) : 0;
 
         dailyRowsHtml += `
           <tr style="border-bottom: 1px solid #e2e8f0;">
@@ -2800,10 +3466,10 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       let gtTotal = 0;
 
       Object.entries(filiaisGroup).forEach(([filialName, items]) => {
-        const subCte = items.reduce((acc, current) => acc + current.cte_count, 0);
-        const subFrete = items.reduce((acc, current) => acc + current.frete_sum, 0);
-        const subIcms = items.reduce((acc, current) => acc + current.icms_sum, 0);
-        const subTotal = items.reduce((acc, current) => acc + current.total_sum, 0);
+        const subCte = items.reduce((acc, current) => acc + (current.cte_count || 0), 0);
+        const subFrete = items.reduce((acc, current) => acc + (current.frete_sum || 0), 0);
+        const subIcms = items.reduce((acc, current) => acc + (current.icms_sum || 0), 0);
+        const subTotal = items.reduce((acc, current) => acc + (current.total_sum || 0), 0);
 
         gtCte += subCte;
         gtFrete += subFrete;
@@ -2814,9 +3480,9 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
           <tr style="background-color: #1e3a8a; color: white; font-weight: bold;">
             <td style="padding: 10px; font-size: 13px; font-family: sans-serif;">[+] ${filialName}</td>
             <td style="padding: 10px; font-size: 13px; text-align: center; font-family: sans-serif;">${subCte}</td>
-            <td style="padding: 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${subFrete.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-            <td style="padding: 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${subIcms.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-            <td style="padding: 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${subTotal.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+            <td style="padding: 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${(subFrete ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+            <td style="padding: 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${(subIcms ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+            <td style="padding: 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${(subTotal ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
           </tr>
         `;
 
@@ -2825,9 +3491,9 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
             <tr style="background-color: ${index % 2 === 0 ? '#f8fafc' : '#ffffff'}; border-bottom: 1px solid #e2e8f0;">
               <td style="padding: 10px; font-size: 12px; color: #334155; font-family: sans-serif;">&nbsp;&nbsp;&nbsp;&nbsp;${index + 1}º &nbsp; ${item.motorista_nome}</td>
               <td style="padding: 10px; font-size: 12px; color: #334155; text-align: center; font-family: sans-serif;">${item.cte_count}</td>
-              <td style="padding: 10px; font-size: 12px; color: #475569; text-align: right; font-family: sans-serif;">${item.frete_sum.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-              <td style="padding: 10px; font-size: 12px; color: #475569; text-align: right; font-family: sans-serif;">${item.icms_sum.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-              <td style="padding: 10px; font-size: 12px; color: #0f172a; text-align: right; font-weight: bold; font-family: sans-serif;">${item.total_sum.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+              <td style="padding: 10px; font-size: 12px; color: #475569; text-align: right; font-family: sans-serif;">${(item.frete_sum ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+              <td style="padding: 10px; font-size: 12px; color: #475569; text-align: right; font-family: sans-serif;">${(item.icms_sum ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+              <td style="padding: 10px; font-size: 12px; color: #0f172a; text-align: right; font-weight: bold; font-family: sans-serif;">${(item.total_sum ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
             </tr>
           `;
         });
@@ -2844,9 +3510,9 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
           <tr style="background-color: #0f172a; color: white; font-weight: bold; border-top: 2px solid #000;">
             <td style="padding: 12px 10px; font-size: 13px; font-family: sans-serif;">Total Geral Motoristas</td>
             <td style="padding: 12px 10px; font-size: 13px; text-align: center; font-family: sans-serif;">${gtCte}</td>
-            <td style="padding: 12px 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${gtFrete.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-            <td style="padding: 12px 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${gtIcms.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-            <td style="padding: 12px 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${gtTotal.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+            <td style="padding: 12px 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${(gtFrete ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+            <td style="padding: 12px 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${(gtIcms ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+            <td style="padding: 12px 10px; font-size: 13px; text-align: right; font-family: sans-serif;">${(gtTotal ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
           </tr>
         `;
       }
@@ -2855,9 +3521,16 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
     // 5. Client production/faturamento
     let clientsRowsHtml = "";
     if (incCliente) {
-      const clientRows = db.prepare(`
+      const activeGroups = db.prepare("SELECT * FROM grupos_economicos WHERE ativo = 1").all() as any[];
+      const parsedGroups = activeGroups.map(g => ({
+        ...g,
+        cnpjs: g.cnpjs ? JSON.parse(g.cnpjs) : []
+      }));
+
+      const rawClientRows = db.prepare(`
         SELECT 
           COALESCE(c.razao_social, 'Não Informado') AS cliente_nome, 
+          c.cnpj AS cliente_cnpj,
           COUNT(v.id) AS cte_count, 
           SUM(v.frete) AS frete_sum, 
           SUM(v.icms) AS icms_sum, 
@@ -2865,9 +3538,33 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         FROM viagens v 
         LEFT JOIN clientes c ON v.cliente_id = c.id 
         WHERE strftime('%Y-%m', v.data_nf) = strftime('%Y-%m', 'now') 
-        GROUP BY COALESCE(c.razao_social, 'Não Informado')
-        ORDER BY total_sum DESC
-      `).all() as { cliente_nome: string; cte_count: number; frete_sum: number; icms_sum: number; total_sum: number }[];
+        GROUP BY v.cliente_id, COALESCE(c.razao_social, 'Não Informado'), c.cnpj
+      `).all() as { cliente_nome: string; cliente_cnpj: string | null; cte_count: number; frete_sum: number; icms_sum: number; total_sum: number }[];
+
+      const groupedClientsMap: Record<string, { cliente_nome: string; cte_count: number; frete_sum: number; icms_sum: number; total_sum: number }> = {};
+      
+      rawClientRows.forEach(rc => {
+        const cnpjClean = rc.cliente_cnpj ? rc.cliente_cnpj.replace(/\D/g, "") : "";
+        const matchedGrp = parsedGroups.find(g => g.cnpjs.some((c: any) => c.cnpj.replace(/\D/g, "") === cnpjClean));
+        
+        const keyName = matchedGrp ? matchedGrp.nome : rc.cliente_nome;
+        if (!groupedClientsMap[keyName]) {
+          groupedClientsMap[keyName] = {
+            cliente_nome: keyName,
+            cte_count: 0,
+            frete_sum: 0,
+            icms_sum: 0,
+            total_sum: 0
+          };
+        }
+        groupedClientsMap[keyName].cte_count += rc.cte_count;
+        groupedClientsMap[keyName].frete_sum += rc.frete_sum || 0;
+        groupedClientsMap[keyName].icms_sum += rc.icms_sum || 0;
+        groupedClientsMap[keyName].total_sum += rc.total_sum || 0;
+      });
+
+      const clientRows = Object.values(groupedClientsMap)
+        .sort((a, b) => b.total_sum - a.total_sum);
 
       let cTotalCte = 0;
       let cTotalFrete = 0;
@@ -3234,7 +3931,12 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         incluir_resumo_metas,
         incluir_evolucao_diaria,
         incluir_faturamento_motorista,
-        incluir_faturamento_cliente
+        incluir_faturamento_cliente,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        smtp_from_email
       } = req.body;
       
       let configRow = db.prepare("SELECT id FROM configuracao_relatorios_email LIMIT 1").get() as any;
@@ -3244,6 +3946,10 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       }
       const targetId = configRow.id;
       
+      const parsedSmtpPort = (smtp_port !== undefined && smtp_port !== null && String(smtp_port).trim() !== "") 
+        ? parseInt(String(smtp_port), 10) 
+        : null;
+
       db.prepare(`
         UPDATE configuracao_relatorios_email 
         SET meta_faturamento = ?, 
@@ -3253,7 +3959,12 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
             incluir_resumo_metas = ?,
             incluir_evolucao_diaria = ?,
             incluir_faturamento_motorista = ?,
-            incluir_faturamento_cliente = ?
+            incluir_faturamento_cliente = ?,
+            smtp_host = ?,
+            smtp_port = ?,
+            smtp_user = ?,
+            smtp_pass = ?,
+            smtp_from_email = ?
         WHERE id = ?
       `).run(
         meta_faturamento, 
@@ -3264,6 +3975,11 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
         incluir_evolucao_diaria !== undefined ? (incluir_evolucao_diaria ? 1 : 0) : 1,
         incluir_faturamento_motorista !== undefined ? (incluir_faturamento_motorista ? 1 : 0) : 1,
         incluir_faturamento_cliente !== undefined ? (incluir_faturamento_cliente ? 1 : 0) : 1,
+        smtp_host !== undefined ? smtp_host : null,
+        parsedSmtpPort,
+        smtp_user !== undefined ? smtp_user : null,
+        smtp_pass !== undefined ? smtp_pass : null,
+        smtp_from_email !== undefined ? smtp_from_email : null,
         targetId
       );
       
@@ -3555,6 +4271,104 @@ function calcularRecebimentoForCliente(db: any, dataEmissaoCte: string | null | 
       res.json({ success: true });
     } catch (e: any) {
       res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ==========================================
+  // ALERTAS SECTION
+  // ==========================================
+  app.get("/api/alertas/atrasados/count", (req, res) => {
+    try {
+      const pendingAlerts = db.prepare(`
+        SELECT created_at FROM alertas WHERE status = 'PENDENTE'
+      `).all() as { created_at: string }[];
+
+      let count = 0;
+      const now = new Date();
+      for (const alert of pendingAlerts) {
+        if (!alert.created_at) continue;
+        let normalizedStr = alert.created_at.replace(" ", "T");
+        if (!normalizedStr.endsWith("Z") && !normalizedStr.includes("-") && !normalizedStr.includes("+")) {
+          normalizedStr += "Z";
+        }
+        const createdDate = new Date(normalizedStr);
+        const diffMs = now.getTime() - createdDate.getTime();
+        const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+        if (diffHours >= 48) {
+          count++;
+        }
+      }
+      res.json({ count });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/alertas", (req, res) => {
+    try {
+      const alertas = db.prepare(`
+        SELECT a.*, v.cte as viagem_cte, v.nota_fiscal as viagem_nf, v.data_nf as viagem_data,
+               m.nome as motorista_nome, c.razao_social as cliente_nome
+        FROM alertas a
+        LEFT JOIN viagens v ON a.viagem_id = v.id
+        LEFT JOIN motoristas m ON v.motorista_id = m.id
+        LEFT JOIN clientes c ON v.cliente_id = c.id
+        ORDER BY a.created_at DESC
+      `).all();
+      res.json(alertas);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/alertas", (req, res) => {
+    try {
+      const { viagem_id, cte_numero, motivo, filial, centro_operador } = req.body;
+      if (!viagem_id) {
+        return res.status(400).json({ error: "O CTE escolhido é obrigatório." });
+      }
+      if (!motivo || !motivo.trim()) {
+        return res.status(400).json({ error: "O motivo do alerta é obrigatório." });
+      }
+      if (!filial) {
+        return res.status(400).json({ error: "A filial geradora é obrigatória." });
+      }
+
+      const nowIso = new Date().toISOString();
+      const stmt = db.prepare(`
+        INSERT INTO alertas (viagem_id, cte_numero, motivo, filial, centro_operador, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'PENDENTE', ?, ?)
+      `);
+      const info = stmt.run(viagem_id, cte_numero || null, motivo.trim(), filial, centro_operador || null, nowIso, nowIso);
+
+      res.json({ success: true, id: info.lastInsertRowid });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/alertas/:id/resolver", (req, res) => {
+    try {
+      const { id } = req.params;
+      const nowIso = new Date().toISOString();
+      db.prepare(`
+        UPDATE alertas
+        SET status = 'RESOLVIDO', resolvido_em = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nowIso, nowIso, id);
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/alertas/:id", (req, res) => {
+    try {
+      const { id } = req.params;
+      db.prepare("DELETE FROM alertas WHERE id = ?").run(id);
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
     }
   });
 

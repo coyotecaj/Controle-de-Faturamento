@@ -17,6 +17,8 @@ import { Motoristas } from "./pages/Motoristas";
 import { Infracoes } from "./pages/Infracoes";
 import { Produtos } from "./pages/Produtos";
 import { NfDuplicadas } from "./pages/NfDuplicadas";
+import { Alertas } from "./pages/Alertas";
+import { GruposEconomicos } from "./pages/GruposEconomicos";
 import { Configuracoes } from "./pages/Configuracoes";
 import { Login } from "./pages/Login";
 import { AuthProvider, useAuth } from "./components/AuthContext";
@@ -38,6 +40,7 @@ function MainAppContent() {
           <Route path="viagens/editar/:id" element={<NovaViagem />} />
           <Route path="viagens/duplicadas" element={<NfDuplicadas />} />
           <Route path="viagens/exclusoes" element={<Exclusoes />} />
+          <Route path="alertas" element={<Alertas />} />
           <Route path="faturas" element={<Faturas />} />
           <Route path="calendario" element={<Calendario />} />
           <Route path="clientes" element={<Clientes />} />
@@ -46,6 +49,7 @@ function MainAppContent() {
           <Route path="produtos" element={<Produtos />} />
           <Route path="tarifas" element={<Tarifas />} />
           <Route path="configuracoes" element={<Configuracoes />} />
+          <Route path="configuracoes/grupos-economicos" element={<GruposEconomicos />} />
         </Route>
       </Routes>
     </BrowserRouter>

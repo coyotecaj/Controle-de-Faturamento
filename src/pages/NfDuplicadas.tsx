@@ -557,7 +557,7 @@ export function NfDuplicadas() {
                         <td className="px-6 py-4 text-slate-600 dark:text-slate-300">{v.cliente_nome}</td>
                         <td className="px-6 py-4 text-slate-600 dark:text-slate-300">{v.motorista_nome}</td>
                         <td className="px-6 py-4 font-bold text-emerald-600">
-                          R$ {v.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          R$ {(v.total ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </td>
                         <td className="px-6 py-4 text-right">
                           <div className="flex justify-end gap-2">

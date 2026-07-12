@@ -9,10 +9,13 @@ import {
   FileCode2,
   AlertTriangle,
   ArrowRight,
+  Printer,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { formatHistoryKey, formatHistoryValue, cn } from "../lib/utils";
 import { XmlImportModal } from "../components/XmlImportModal";
+import { ReportPdfModal } from "../components/ReportPdfModal";
+import { DriverCtesModal } from "../components/DriverCtesModal";
 
 interface Viagem {
   id: number;
@@ -52,7 +55,10 @@ export function Viagens() {
   const [viagemToDelete, setViagemToDelete] = useState<Viagem | null>(null);
   const [deleteMotivo, setDeleteMotivo] = useState("");
   const [isXmlModalOpen, setIsXmlModalOpen] = useState(false);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [duplicateCount, setDuplicateCount] = useState(0);
+  const [selectedDriverForModal, setSelectedDriverForModal] = useState<string>("");
+  const [isDriverModalOpen, setIsDriverModalOpen] = useState(false);
 
   const loadHistorico = (viagem: Viagem) => {
     setSelectedViagem(viagem);
@@ -291,30 +297,51 @@ export function Viagens() {
   const totalGeral = baseFilteredViagens.reduce((sum, v) => sum + (v.total || 0), 0);
   const countGeral = baseFilteredViagens.length;
 
-  const totalOrigens = baseFilteredViagens
-    .filter(v => viagens.some(child => child.parent_cte_id === v.id))
-    .reduce((sum, v) => sum + (v.total || 0), 0);
-  const countOrigens = baseFilteredViagens
-    .filter(v => viagens.some(child => child.parent_cte_id === v.id))
-    .length;
+  // Complements in current period
+  const complementsInPeriod = baseFilteredViagens.filter(
+    (v) => v.parent_cte_id !== null && v.parent_cte_id !== undefined
+  );
+  const parentIdsOfComplementsInPeriod = complementsInPeriod.map(v => v.parent_cte_id).filter(Boolean) as number[];
 
-  const totalComplementos = baseFilteredViagens
-    .filter(v => v.parent_cte_id !== null && v.parent_cte_id !== undefined)
-    .reduce((sum, v) => sum + (v.total || 0), 0);
-  const countComplementos = baseFilteredViagens
-    .filter(v => v.parent_cte_id !== null && v.parent_cte_id !== undefined)
-    .length;
+  // Parent voyages in current period (whose own date is in the period)
+  const parentsInPeriodOwnDate = baseFilteredViagens.filter((v) =>
+    viagens.some((child) => child.parent_cte_id === v.id)
+  );
+
+  // Unique list of all parent (origens) voyages linked to this period
+  const allOrigensInPeriodMap = new Map<number, Viagem>();
+  
+  // Add parents by own date first
+  parentsInPeriodOwnDate.forEach(p => allOrigensInPeriodMap.set(p.id, p));
+  
+  // Add parents of complements in period
+  viagens.forEach(v => {
+    if (parentIdsOfComplementsInPeriod.includes(v.id)) {
+      allOrigensInPeriodMap.set(v.id, v);
+    }
+  });
+
+  const allOrigensInPeriod = Array.from(allOrigensInPeriodMap.values());
+
+  const totalOrigens = allOrigensInPeriod.reduce((sum, v) => sum + (v.total || 0), 0);
+  
+  // Calculate count based on unique IDs (including missing parent references) to ensure consistency with complementary count
+  const allUniqueOriginIds = new Set([
+    ...parentsInPeriodOwnDate.map(p => p.id),
+    ...parentIdsOfComplementsInPeriod
+  ]);
+  const countOrigens = allUniqueOriginIds.size;
+
+  const totalComplementos = complementsInPeriod.reduce((sum, v) => sum + (v.total || 0), 0);
+  const countComplementos = complementsInPeriod.length;
 
   // Apply final type of CT-e filter
-  const filteredViagens = baseFilteredViagens.filter((viagem) => {
-    if (tipoCteFilter === "Origens") {
-      return viagens.some(child => child.parent_cte_id === viagem.id);
-    }
-    if (tipoCteFilter === "Complementos") {
-      return viagem.parent_cte_id !== null && viagem.parent_cte_id !== undefined;
-    }
-    return true;
-  });
+  let filteredViagens = [...baseFilteredViagens];
+  if (tipoCteFilter === "Origens") {
+    filteredViagens = allOrigensInPeriod;
+  } else if (tipoCteFilter === "Complementos") {
+    filteredViagens = complementsInPeriod;
+  }
 
   return (
     <div className="space-y-6">
@@ -339,6 +366,13 @@ export function Viagens() {
             />
             Exclusões
           </Link>
+          <button
+            onClick={() => setIsReportModalOpen(true)}
+            className="inline-flex items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/50 px-5 py-2.5 text-sm font-bold text-blue-700 dark:text-blue-400 shadow-sm hover:bg-blue-100 dark:hover:bg-blue-900/30 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 w-full sm:w-auto transition-colors cursor-pointer"
+          >
+            <Printer className="-ml-1 mr-2 h-5 w-5 text-blue-650 dark:text-blue-400" aria-hidden="true" />
+            Exportar PDF
+          </button>
           <button
             onClick={() => setIsXmlModalOpen(true)}
             className="inline-flex items-center justify-center rounded-xl bg-orange-100 px-5 py-2.5 text-sm font-bold text-orange-700 shadow-sm hover:bg-orange-200 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 w-full sm:w-auto transition-colors"
@@ -773,7 +807,17 @@ export function Viagens() {
                       })()}
                     </td>
                     <td className="whitespace-nowrap px-3 py-5 text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {viagem.motorista_nome}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDriverForModal(viagem.motorista_nome);
+                          setIsDriverModalOpen(true);
+                        }}
+                        className="text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 underline underline-offset-4 cursor-pointer text-left bg-transparent border-0 p-0 font-bold"
+                        title={`Ver CT-es de ${viagem.motorista_nome}`}
+                      >
+                        {viagem.motorista_nome}
+                      </button>
                     </td>
                     <td className="whitespace-nowrap px-3 py-5 text-sm">
                       <div className="text-slate-900 dark:text-slate-100 font-bold mb-0.5">
@@ -912,7 +956,17 @@ export function Viagens() {
                   <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                     <div>
                       <span className="text-slate-400 font-bold uppercase text-[9px] block">Motorista</span>
-                      <span className="font-extrabold text-slate-800 dark:text-slate-200 text-sm">{viagem.motorista_nome}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDriverForModal(viagem.motorista_nome);
+                          setIsDriverModalOpen(true);
+                        }}
+                        className="font-extrabold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 underline underline-offset-4 cursor-pointer text-left bg-transparent border-0 p-0 text-sm"
+                        title={`Ver CT-es de ${viagem.motorista_nome}`}
+                      >
+                        {viagem.motorista_nome}
+                      </button>
                     </div>
                     <div>
                       <span className="text-slate-400 font-bold uppercase text-[9px] block">Cliente / Destino</span>
@@ -1198,6 +1252,28 @@ export function Viagens() {
         isOpen={isXmlModalOpen}
         onClose={() => setIsXmlModalOpen(false)}
         onImportComplete={fetchViagens}
+      />
+
+      <ReportPdfModal
+        isOpen={isReportModalOpen}
+        onClose={() => setIsReportModalOpen(false)}
+        viagens={viagens}
+        initialFilters={{
+          motoristaFilter,
+          clienteFilter,
+          periodFilter,
+          startDate,
+          endDate,
+        }}
+      />
+
+      <DriverCtesModal
+        isOpen={isDriverModalOpen}
+        onClose={() => {
+          setIsDriverModalOpen(false);
+          setSelectedDriverForModal("");
+        }}
+        driverName={selectedDriverForModal}
       />
     </div>
   );

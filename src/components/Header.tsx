@@ -13,9 +13,10 @@ type Notification = {
 
 export interface HeaderProps {
   onOpenMobileMenu: () => void;
+  syncStatus?: { quotaExceeded: boolean; pendingCount: number };
 }
 
-export function Header({ onOpenMobileMenu }: HeaderProps) {
+export function Header({ onOpenMobileMenu, syncStatus }: HeaderProps) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [showDropdown, setShowDropdown] = useState(false);
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -89,10 +90,17 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
         </form>
       </div>
       <div className="flex items-center space-x-6 relative">
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 hidden sm:flex transition-colors">
-          <div className="w-2 h-2 bg-green-500 rounded-full mr-2"></div>
-          <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">System Online</span>
-        </div>
+        {syncStatus?.quotaExceeded ? (
+          <div className="flex items-center bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 rounded-full border border-amber-200 dark:border-amber-900/50 hidden sm:flex transition-colors" title="A cota de gravação em nuvem gratuita diária foi excedida para hoje">
+            <div className="w-2.5 h-2.5 bg-amber-500 rounded-full mr-2 animate-pulse"></div>
+            <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">Sincronização em Espera</span>
+          </div>
+        ) : (
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 hidden sm:flex transition-colors">
+            <div className="w-2 h-2 bg-green-500 rounded-full mr-2"></div>
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Sincronização Ativa</span>
+          </div>
+        )}
         
         <button
           onClick={toggleDarkMode}

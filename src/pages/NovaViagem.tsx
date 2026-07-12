@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, ChevronRight, History, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, History, X, Link, Plus, Trash2 } from "lucide-react";
 import { NumericFormat } from "react-number-format";
 import { CteConflictModal } from "../components/CteConflictModal";
 import {
@@ -21,13 +21,16 @@ export function NovaViagem() {
   const { id } = useParams();
   const isEditing = !!id;
   const [currentStep, setCurrentStep] = useState(1);
-  const [motoristas, setMotoristas] = useState<{ id: number; nome: string }[]>(
-    [],
-  );
+  const [motoristas, setMotoristas] = useState<
+    { id: number; nome: string; cm?: string; placas_carretas?: string; filial?: string }[]
+  >([]);
   const [clientes, setClientes] = useState<
-    { id: number; razao_social: string }[]
+    { id: number; razao_social: string; dias_vencimento?: number | string | null; [key: string]: any }[]
   >([]);
   const [produtos, setProdutos] = useState<string[]>([]);
+  const [allViagens, setAllViagens] = useState<any[]>([]);
+  const [childCteIds, setChildCteIds] = useState<number[]>([]);
+  const [initialChildCteIds, setInitialChildCteIds] = useState<number[]>([]);
 
   const [formData, setFormData] = useState({
     data_nf: new Date().toISOString().split("T")[0],
@@ -51,7 +54,9 @@ export function NovaViagem() {
     total: "",
     percentual_icms: "12",
     vencimento: "",
+    data_recebimento: "",
     observacoes: "",
+    parent_cte_id: "",
   });
   const [motivoAlteracao, setMotivoAlteracao] = useState("");
   const [conflict, setConflict] = useState<any>(null);
@@ -60,8 +65,23 @@ export function NovaViagem() {
 
   const [showHistorico, setShowHistorico] = useState(false);
   const [historico, setHistorico] = useState<any[]>([]);
+  const [filiais, setFiliais] = useState<{ id: number; nome: string; ativo: number }[]>([]);
 
   useEffect(() => {
+    fetch("/api/filiais")
+      .then((res) => res.json())
+      .then((data) => {
+        setFiliais(data);
+        const active = data.filter((f: any) => f.ativo === 1);
+        if (active.length > 0 && !isEditing) {
+          const hasWorkEs = active.some((f: any) => f.nome === "WORK-ES");
+          if (!hasWorkEs) {
+            setFormData(prev => ({ ...prev, filial: active[0].nome }));
+          }
+        }
+      })
+      .catch(console.error);
+
     fetch("/api/motoristas")
       .then((res) => res.json())
       .then(setMotoristas)
@@ -77,6 +97,18 @@ export function NovaViagem() {
         if (data && data.length > 0) {
           // Merge defaults with DB items, unique
           setProdutos(prev => Array.from(new Set([...prev, ...data])));
+        }
+      })
+      .catch(console.error);
+
+    fetch("/api/viagens")
+      .then((res) => res.json())
+      .then((data) => {
+        setAllViagens(data);
+        if (isEditing) {
+          const children = data.filter((v: any) => v.parent_cte_id === Number(id)).map((v: any) => v.id);
+          setChildCteIds(children);
+          setInitialChildCteIds(children);
         }
       })
       .catch(console.error);
@@ -114,7 +146,9 @@ export function NovaViagem() {
                   )
                 : "12",
             vencimento: data.vencimento || "",
+            data_recebimento: data.data_recebimento || "",
             observacoes: data.observacoes || "",
+            parent_cte_id: data.parent_cte_id !== undefined && data.parent_cte_id !== null ? String(data.parent_cte_id) : "",
           };
           setOriginalData(loadedData);
           setFormData(loadedData);
@@ -138,7 +172,164 @@ export function NovaViagem() {
   const hasChanges =
     isEditing &&
     originalData &&
-    JSON.stringify(originalData) !== JSON.stringify(formData);
+    (JSON.stringify(originalData) !== JSON.stringify(formData) ||
+     JSON.stringify([...initialChildCteIds].sort()) !== JSON.stringify([...childCteIds].sort()));
+
+  const calcularPrevisaoRecebimento = (dataStr: string): string => {
+    if (!dataStr) return "";
+    const parts = dataStr.substring(0, 10).split("-").map(Number);
+    if (parts.length !== 3) return "";
+    
+    const [year, month, day] = parts;
+    if (isNaN(year) || isNaN(month) || isNaN(day)) return "";
+    
+    let targetYear = year;
+    let targetMonth = month;
+    let targetDay = 21;
+    
+    if (day >= 1 && day <= 10) {
+      targetDay = 21;
+      targetMonth = month;
+      targetYear = year;
+    } else if (day >= 11 && day <= 20) {
+      targetDay = 1;
+      targetMonth = month + 1;
+      if (targetMonth > 12) {
+        targetMonth = 1;
+        targetYear += 1;
+      }
+    } else {
+      targetDay = 11;
+      targetMonth = month + 1;
+      if (targetMonth > 12) {
+        targetMonth = 1;
+        targetYear += 1;
+      }
+    }
+    
+    return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+  };
+
+   const calcularVencimento = (dataStr: string, client: any): string => {
+    if (!dataStr || !client) return "";
+    const parts = dataStr.substring(0, 10).split("-").map(Number);
+    if (parts.length !== 3) return "";
+
+    const [year, month, day] = parts;
+    if (isNaN(year) || isNaN(month) || isNaN(day)) return "";
+
+    const tipo = client.tipo_vencimento || "DIAS";
+
+    if (tipo === "DIAS") {
+      const dias = client.dias_vencimento !== undefined && client.dias_vencimento !== null && client.dias_vencimento !== ""
+        ? Number(client.dias_vencimento)
+        : 0;
+      const date = new Date(year, month - 1, day);
+      date.setDate(date.getDate() + dias);
+      const yyyy = date.getFullYear();
+      const mm = String(date.getMonth() + 1).padStart(2, '0');
+      const dd = String(date.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    if (tipo === "QUINZENA" && client.quinzena_dia_15 && client.quinzena_dia_31) {
+      let pMonth = month;
+      let pYear = year;
+      if (pMonth > 11) {
+        pMonth = 0;
+        pYear += 1;
+      }
+      if (day >= 1 && day <= 15) {
+        const v = new Date(pYear, pMonth, Number(client.quinzena_dia_15));
+        return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+      } else {
+        const v = new Date(pYear, pMonth, Number(client.quinzena_dia_31));
+        return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+      }
+    }
+
+    if (tipo === "PERSONALIZADO") {
+      let rules: any[] = [];
+      if (client.regras_personalizadas) {
+        try {
+          rules = typeof client.regras_personalizadas === "string"
+            ? JSON.parse(client.regras_personalizadas)
+            : client.regras_personalizadas;
+        } catch (e) {
+          console.error("Error parsing client rules in frontend:", e);
+        }
+      }
+
+      if (!Array.isArray(rules) || rules.length === 0) {
+        if (client.personalizado_inicio && client.personalizado_vencimento) {
+          rules = [{
+            inicio: parseInt(client.personalizado_inicio),
+            fim: parseInt(client.personalizado_fim),
+            vencimento: parseInt(client.personalizado_vencimento),
+            referencia_mes: 'mes_seguinte'
+          }];
+        }
+      }
+
+      if (Array.isArray(rules)) {
+        for (const rule of rules) {
+          const start = parseInt(rule.inicio);
+          const end = parseInt(rule.fim);
+          const payDay = parseInt(rule.vencimento);
+
+          if (!isNaN(start) && !isNaN(end) && !isNaN(payDay)) {
+            let isMatch = false;
+            if (start <= end) {
+              if (day >= start && day <= end) isMatch = true;
+            } else {
+              if (day >= start || day <= end) isMatch = true;
+            }
+
+            if (isMatch) {
+              let pMonth = month;
+              let pYear = year;
+              const ref = rule.referencia_mes || 'mes_seguinte';
+
+              if (ref === 'mesmo_mes') {
+                pMonth = month;
+              } else if (ref === 'mes_seguinte') {
+                pMonth = month + 1;
+              } else if (ref === 'mes_fim_intervalo') {
+                if (start > end) {
+                  if (day >= start) {
+                    pMonth = month + 1;
+                  } else {
+                    pMonth = month;
+                  }
+                } else {
+                  pMonth = month;
+                }
+              }
+
+              if (pMonth > 12) {
+                pMonth = 1;
+                pYear += 1;
+              }
+
+              const v = new Date(pYear, pMonth - 1, payDay);
+              return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+            }
+          }
+        }
+      }
+    }
+
+    // Default fallback
+    const dias = client.dias_vencimento !== undefined && client.dias_vencimento !== null && client.dias_vencimento !== ""
+      ? Number(client.dias_vencimento)
+      : 30;
+    const date = new Date(year, month - 1, day);
+    date.setDate(date.getDate() + dias);
+    const yyyy = date.getFullYear();
+    const mm = String(date.getMonth() + 1).padStart(2, '0');
+    const dd = String(date.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
 
   const handleChange = (
     e: React.ChangeEvent<
@@ -146,7 +337,35 @@ export function NovaViagem() {
     >,
   ) => {
     const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    setFormData((prev) => {
+      const updated = { ...prev, [name]: value };
+
+      const emissaoDate = updated.data_emissao_cte || updated.data_nf || "";
+
+      // 1. Calculate Previsão de Recebimento using Dekada Rule
+      if (name === "data_emissao_cte" || name === "data_nf" || name === "cliente_id") {
+        if (emissaoDate) {
+          const client = clientes.find((c) => String(c.id) === String(updated.cliente_id));
+          let calculatedVencimento = "";
+          if (client) {
+            calculatedVencimento = calcularVencimento(emissaoDate, client);
+            if (calculatedVencimento) {
+              updated.vencimento = calculatedVencimento;
+            }
+          }
+
+          if (client && (client.vencimento_igual_previsao === 1 || client.vencimento_igual_previsao === true)) {
+            updated.data_recebimento = calculatedVencimento || updated.vencimento || "";
+          } else {
+            const calcRec = calcularPrevisaoRecebimento(emissaoDate);
+            if (calcRec) {
+              updated.data_recebimento = calcRec;
+            }
+          }
+        }
+      }
+      return updated;
+    });
   };
 
   const handleCalcular = () => {
@@ -236,6 +455,7 @@ export function NovaViagem() {
         total: total,
         percentual_icms: aliquota,
         motivo_alteracao: motivoAlteracao,
+        child_cte_ids: childCteIds,
       };
 
       if (isComplement) {
@@ -376,9 +596,11 @@ export function NovaViagem() {
                     onChange={handleChange}
                     className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 bg-white dark:bg-slate-900"
                   >
-                    <option>WORK-ES</option>
-                    <option>CVA-MG</option>
-                    <option>OMX-SP</option>
+                    {filiais.map((f) => (
+                      <option key={f.id} value={f.nome} disabled={f.ativo !== 1 && formData.filial !== f.nome}>
+                        {f.nome}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -457,6 +679,182 @@ export function NovaViagem() {
                   />
                 </div>
               </div>
+
+              {isEditing && (
+                <div className="sm:col-span-6 mt-6 border-t border-slate-200 dark:border-slate-800 pt-6">
+                  <div className="flex items-start space-x-3 mb-4 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-slate-100 dark:border-slate-800/50">
+                    <Link className="h-5 w-5 text-indigo-550 dark:text-indigo-400 shrink-0 mt-0.5" />
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-950 dark:text-slate-100 uppercase tracking-wide">
+                        Vínculos Manuais de CT-es Complementares
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Configure manualmente as associações deste lançamento com outros CT-es para lançamentos complementares.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* CT-ES COMPLEMENTARES */}
+                    <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 rounded-2xl p-6 shadow-sm flex flex-col justify-between min-h-[220px] w-full">
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
+                          CT-es COMPLEMENTARES deste lançamento:
+                        </label>
+
+                        {childCteIds.length === 0 ? (
+                          <p className="text-xs text-slate-400 dark:text-slate-500 italic py-2 col-span-2">
+                            Nenhum CT-e complementar associado a este lançamento.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-2 mb-4 max-h-[180px] overflow-y-auto scrollbar-thin">
+                            {childCteIds.map((childId) => {
+                              const childObj = allViagens.find(v => v.id === childId);
+                              if (!childObj) return null;
+                              return (
+                                <div
+                                  key={childId}
+                                  className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-100 dark:border-slate-700/50 rounded-xl p-3 transition-colors"
+                                >
+                                  <div className="text-xs">
+                                    <div className="font-bold text-slate-950 dark:text-slate-100">
+                                      CT-e nº {childObj.cte || "S/N"}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {childObj.motorista_nome || "S/M"} • R$ {(childObj.total || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setChildCteIds(prev => prev.filter(cid => cid !== childId))}
+                                    className="text-red-500 hover:text-red-700 p-1.5 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-lg cursor-pointer border-0 outline-none transition-colors"
+                                    title="Remover Vínculo"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="border-t border-slate-100 dark:border-slate-800/85 pt-4 mt-2">
+                        <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">
+                          Vincular Novo CT-e Complementar:
+                        </div>
+                        <div className="flex gap-2">
+                          <select
+                            id="add_child_select"
+                            className="flex-1 rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs border px-2.5 py-1.5 bg-white dark:bg-slate-900"
+                          >
+                            <option value="">Selecione um CT-e...</option>
+                            {allViagens
+                              .filter((v) => {
+                                if (v.id === Number(id)) return false;
+                                if (childCteIds.includes(v.id)) return false;
+                                if (formData.parent_cte_id === String(v.id)) return false;
+                                return true;
+                              })
+                              .map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  CT-e #{v.cte || "S/N"} ({v.motorista_nome || "Sem Driver"}) - R$ {(v.total || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const selectEl = document.getElementById("add_child_select") as HTMLSelectElement;
+                              if (selectEl && selectEl.value) {
+                                const chosenId = Number(selectEl.value);
+                                setChildCteIds(prev => [...prev, chosenId]);
+                                selectEl.value = "";
+                              }
+                            }}
+                            className="inline-flex items-center space-x-1 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-150 text-indigo-700 dark:text-indigo-400 px-4 py-1.5 text-xs font-bold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer transition-colors"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>Vincular</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* CT-E ORIGINAL / PAI (ORIGEM) */}
+                    <div className="bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-800/80 rounded-2xl p-6 shadow-sm flex flex-col justify-between min-h-[220px] w-full">
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
+                          CT-e de ORIGEM (Lançamento Principal):
+                        </label>
+
+                        {!formData.parent_cte_id ? (
+                          <div className="bg-slate-50 dark:bg-slate-800/25 border border-slate-100 dark:border-slate-800/65 rounded-xl p-4 my-2">
+                            <p className="text-xs text-slate-400 dark:text-slate-500 italic">
+                              Este lançamento não está marcado como complemento (está livre).
+                            </p>
+                          </div>
+                        ) : (
+                          (() => {
+                            const parentIdNum = Number(formData.parent_cte_id);
+                            const parentObj = allViagens.find(v => v.id === parentIdNum);
+                            return (
+                              <div className="flex items-center justify-between bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 rounded-xl p-3 mb-4">
+                                <div className="text-xs">
+                                  <div className="font-bold text-emerald-800 dark:text-emerald-400">
+                                    Vínculo Ativo com CT-e de Origem nº {parentObj?.cte || "S/N"}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">
+                                    {parentObj?.motorista_nome || "Sem Driver"} • R$ {(parentObj?.total || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setFormData(prev => ({ ...prev, parent_cte_id: "" }))}
+                                  className="text-red-500 hover:text-red-700 p-1.5 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-lg cursor-pointer border-0 outline-none transition-colors"
+                                  title="Remover Vínculo de Origem"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            );
+                          })()
+                        )}
+                      </div>
+
+                      <div className="border-t border-slate-100 dark:border-slate-800/85 pt-4 mt-2">
+                        <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">
+                          {formData.parent_cte_id ? "Alterar CT-e de Origem:" : "Vincular a um CT-e de Origem:"}
+                        </div>
+                        <div className="flex gap-2">
+                          <select
+                            id="add_parent_select"
+                            className="flex-1 rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs border px-2.5 py-1.5 bg-white dark:bg-slate-900"
+                            value={formData.parent_cte_id}
+                            onChange={(e) => {
+                              const chosenId = e.target.value;
+                              setFormData(prev => ({ ...prev, parent_cte_id: chosenId }));
+                            }}
+                          >
+                            <option value="">Selecione o CT-e de Origem...</option>
+                            {allViagens
+                              .filter((v) => {
+                                if (v.id === Number(id)) return false;
+                                if (childCteIds.includes(v.id)) return false;
+                                return true;
+                              })
+                              .map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  CT-e #{v.cte || "S/N"} ({v.motorista_nome || "Sem Driver"}) - R$ {(v.total || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         );
@@ -489,7 +887,8 @@ export function NovaViagem() {
                         motorista_nome: val, 
                         motorista_id: m ? String(m.id) : "",
                         cm: m && m.cm && !prev.cm ? m.cm : prev.cm,
-                        placas_carretas: m && m.placas_carretas && !prev.placas_carretas ? m.placas_carretas : prev.placas_carretas
+                        placas_carretas: m && m.placas_carretas && !prev.placas_carretas ? m.placas_carretas : prev.placas_carretas,
+                        filial: m && m.filial ? m.filial : prev.filial
                       }));
                     }}
                     className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2 bg-white dark:bg-slate-900"
@@ -778,7 +1177,7 @@ export function NovaViagem() {
                   htmlFor="vencimento"
                   className="block text-sm font-medium text-slate-700 dark:text-slate-300"
                 >
-                  Previsão de Recebimento
+                  Vencimento (Preenchido Manualmente)
                 </label>
                 <div className="mt-1">
                   <input
@@ -786,6 +1185,24 @@ export function NovaViagem() {
                     name="vencimento"
                     id="vencimento"
                     value={formData.vencimento}
+                    onChange={handleChange}
+                    className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="data_recebimento"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Previsão de Recebimento (Cálculo Automático/Editável)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="date"
+                    name="data_recebimento"
+                    id="data_recebimento"
+                    value={formData.data_recebimento}
                     onChange={handleChange}
                     className="block w-full rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 focus:bg-white dark:bg-slate-900 transition-colors shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm border px-3 py-2"
                   />

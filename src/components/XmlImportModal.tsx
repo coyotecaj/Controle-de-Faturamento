@@ -205,14 +205,56 @@ export function XmlImportModal({
         }
         
         // Find Cliente and rule
-        const clienteDb = clientes.find(c => c.cnpj === tomadorCnpj);
+        const clienteDb = clientes.find(c => {
+          const cCnpj = c.cnpj ? c.cnpj.replace(/\D/g, "") : "";
+          const tCnpj = tomadorCnpj ? tomadorCnpj.replace(/\D/g, "") : "";
+          return cCnpj && tCnpj && cCnpj === tCnpj;
+        });
         let vencimentoCalculado = "";
         
         const [year, month, day] = dhEmi.split("-").map(Number);
         const dataEmissaoDate = new Date(year, month - 1, day);
 
+        const calcularPrevisaoInline = (y: number, m: number, d: number) => {
+          let targetYear = y;
+          let targetMonth = m;
+          let targetDay = 21;
+          
+          if (d >= 1 && d <= 10) {
+            targetDay = 21;
+            targetMonth = m;
+            targetYear = y;
+          } else if (d >= 11 && d <= 20) {
+            targetDay = 1;
+            targetMonth = m + 1;
+            if (targetMonth > 12) {
+              targetMonth = 1;
+              targetYear += 1;
+            }
+          } else {
+            targetDay = 11;
+            targetMonth = m + 1;
+            if (targetMonth > 12) {
+              targetMonth = 1;
+              targetYear += 1;
+            }
+          }
+          return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+        };
+
         if (clienteDb) {
-          if (clienteDb.tipo_vencimento === 'QUINZENA' && clienteDb.quinzena_dia_15 && clienteDb.quinzena_dia_31) {
+          const dias = clienteDb.dias_vencimento !== undefined && clienteDb.dias_vencimento !== null && clienteDb.dias_vencimento !== ""
+            ? Number(clienteDb.dias_vencimento)
+            : (clienteDb.tipo_vencimento === 'DIAS' && clienteDb.dias_vencimento ? Number(clienteDb.dias_vencimento) : null);
+
+          if (dias !== null && !isNaN(dias)) {
+            const v = new Date(year, month - 1, day);
+            v.setDate(v.getDate() + dias);
+            const yyyy = v.getFullYear();
+            const mm = String(v.getMonth() + 1).padStart(2, '0');
+            const dd = String(v.getDate()).padStart(2, '0');
+            vencimentoCalculado = `${yyyy}-${mm}-${dd}`;
+          } else if (clienteDb.tipo_vencimento === 'QUINZENA' && clienteDb.quinzena_dia_15 && clienteDb.quinzena_dia_31) {
             let pMonth = month; // Next month is month + 1, so indices are the same
             let pYear = year;
             if (pMonth > 11) {
@@ -226,6 +268,76 @@ export function XmlImportModal({
                const v = new Date(pYear, pMonth, clienteDb.quinzena_dia_31);
                vencimentoCalculado = `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
             }
+          } else if (clienteDb.tipo_vencimento === 'PERSONALIZADO') {
+              let rules: any[] = [];
+              if (clienteDb.regras_personalizadas) {
+                try {
+                  rules = typeof clienteDb.regras_personalizadas === "string"
+                    ? JSON.parse(clienteDb.regras_personalizadas)
+                    : clienteDb.regras_personalizadas;
+                } catch (e) {
+                  console.error("Error parsing rules in XML Import modal:", e);
+                }
+              }
+
+              if (!Array.isArray(rules) || rules.length === 0) {
+                if (clienteDb.personalizado_inicio && clienteDb.personalizado_vencimento) {
+                  rules = [{
+                    inicio: parseInt(clienteDb.personalizado_inicio),
+                    fim: parseInt(clienteDb.personalizado_fim),
+                    vencimento: parseInt(clienteDb.personalizado_vencimento),
+                    referencia_mes: 'mes_seguinte'
+                  }];
+                }
+              }
+
+              if (Array.isArray(rules)) {
+                for (const rule of rules) {
+                  const start = parseInt(rule.inicio);
+                  const end = parseInt(rule.fim);
+                  const payDay = parseInt(rule.vencimento);
+
+                  if (!isNaN(start) && !isNaN(end) && !isNaN(payDay)) {
+                    let isMatch = false;
+                    if (start <= end) {
+                       if (day >= start && day <= end) isMatch = true;
+                    } else { // Wrap around
+                       if (day >= start || day <= end) isMatch = true;
+                    }
+                    
+                    if (isMatch) {
+                        let pMonth = month;
+                        let pYear = year;
+                        const ref = rule.referencia_mes || 'mes_seguinte';
+
+                        if (ref === 'mesmo_mes') {
+                          pMonth = month;
+                        } else if (ref === 'mes_seguinte') {
+                          pMonth = month + 1;
+                        } else if (ref === 'mes_fim_intervalo') {
+                          if (start > end) {
+                            if (day >= start) {
+                              pMonth = month + 1;
+                            } else {
+                              pMonth = month;
+                            }
+                          } else {
+                            pMonth = month;
+                          }
+                        }
+
+                        if (pMonth > 12) { pMonth = 1; pYear += 1; }
+                        
+                        const v = new Date(pYear, pMonth - 1, payDay);
+                        const yyyy = v.getFullYear();
+                        const mm = String(v.getMonth() + 1).padStart(2, '0');
+                        const dd = String(v.getDate()).padStart(2, '0');
+                        vencimentoCalculado = `${yyyy}-${mm}-${dd}`;
+                        break;
+                    }
+                  }
+                }
+              }
           } else if (clienteDb.dias_vencimento) {
             const v = new Date(year, month - 1, day);
             v.setDate(v.getDate() + Number(clienteDb.dias_vencimento));
@@ -233,32 +345,6 @@ export function XmlImportModal({
             const mm = String(v.getMonth() + 1).padStart(2, '0');
             const dd = String(v.getDate()).padStart(2, '0');
             vencimentoCalculado = `${yyyy}-${mm}-${dd}`;
-          } else if (clienteDb.tipo_vencimento === 'PERSONALIZADO' && clienteDb.personalizado_inicio && clienteDb.personalizado_vencimento) {
-              const start = parseInt(clienteDb.personalizado_inicio);
-              const end = parseInt(clienteDb.personalizado_fim);
-              const payDay = parseInt(clienteDb.personalizado_vencimento);
-              
-              if (!isNaN(start) && !isNaN(end) && !isNaN(payDay)) {
-                let isMatch = false;
-                if (start <= end) {
-                   if (day >= start && day <= end) isMatch = true;
-                } else { // Wrap around
-                   if (day >= start || day <= end) isMatch = true;
-                }
-                
-                if (isMatch) {
-                    let pMonth = month + 1;
-                    let pYear = year;
-                    if (pMonth > 12) { pMonth = 1; pYear += 1; }
-                    
-                    // We need to construct the date properly
-                    const v = new Date(pYear, pMonth - 1, payDay);
-                    const yyyy = v.getFullYear();
-                    const mm = String(v.getMonth() + 1).padStart(2, '0');
-                    const dd = String(v.getDate()).padStart(2, '0');
-                    vencimentoCalculado = `${yyyy}-${mm}-${dd}`;
-                }
-              }
           }
         }
 
@@ -270,6 +356,13 @@ export function XmlImportModal({
           const mm = String(v.getMonth() + 1).padStart(2, '0');
           const dd = String(v.getDate()).padStart(2, '0');
           vencimentoCalculado = `${yyyy}-${mm}-${dd}`;
+        }
+
+        let previsaoCalculada = "";
+        if (clienteDb && (clienteDb.vencimento_igual_previsao === 1 || clienteDb.vencimento_igual_previsao === true)) {
+          previsaoCalculada = vencimentoCalculado;
+        } else {
+          previsaoCalculada = calcularPrevisaoInline(year, month, day);
         }
 
         return {
@@ -298,7 +391,8 @@ export function XmlImportModal({
             razao_social: tomadorNome,
           },
           vencimento: vencimentoCalculado,
-          has_regra: !!(clienteDb && (clienteDb.dias_vencimento || clienteDb.tipo_vencimento === 'QUINZENA')),
+          previsao: previsaoCalculada,
+          has_regra: !!clienteDb,
           nova_regra_tipo: 'DIAS',
           nova_regra_dias: "",
           nova_regra_quinzena_dia_15: "",
@@ -319,6 +413,12 @@ export function XmlImportModal({
     setFilesData(newData);
   };
 
+  const handlePrevisaoChange = (index: number, value: string) => {
+    const newData = [...filesData];
+    newData[index].previsao = value;
+    setFilesData(newData);
+  };
+
   const handleApplyToAll = (value: string) => {
     const newData = filesData.map((d) => ({ ...d, vencimento: value }));
     setFilesData(newData);
@@ -333,20 +433,14 @@ export function XmlImportModal({
          const [year, month, day] = updated.data_nf.split("-").map(Number);
 
          if (updated.nova_regra_tipo === 'DIAS') {
-           if (updated.nova_regra_dias.trim() === "") {
-              newVenc = "";
-           } else {
-              const d = parseInt(updated.nova_regra_dias);
-              if (!isNaN(d)) {
-                 const v = new Date(year, month - 1, day);
-                 v.setDate(v.getDate() + d);
-                 const yyyy = v.getFullYear();
-                 const mm = String(v.getMonth() + 1).padStart(2, '0');
-                 const dd = String(v.getDate()).padStart(2, '0');
-                 newVenc = `${yyyy}-${mm}-${dd}`;
-              }
-           }
-         } else if (updated.nova_regra_tipo === 'QUINZENA') {
+            const diasVal = (updated.nova_regra_dias !== undefined && updated.nova_regra_dias !== null && updated.nova_regra_dias !== "") ? Number(updated.nova_regra_dias) : 0;
+            const v = new Date(year, month - 1, day);
+            v.setDate(v.getDate() + diasVal);
+            const yyyy = v.getFullYear();
+            const mm = String(v.getMonth() + 1).padStart(2, '0');
+            const dd = String(v.getDate()).padStart(2, '0');
+            newVenc = yyyy + "-" + mm + "-" + dd;
+          } else if (updated.nova_regra_tipo === 'QUINZENA') {
            if (updated.nova_regra_quinzena_dia_15 && updated.nova_regra_quinzena_dia_31) {
               const d15 = parseInt(updated.nova_regra_quinzena_dia_15);
               const d31 = parseInt(updated.nova_regra_quinzena_dia_31);
@@ -417,10 +511,10 @@ export function XmlImportModal({
   const handleImport = async () => {
     // Validate
     setErrorMessage(null);
-    const missing = filesData.find((d) => !d.vencimento);
+    const missing = filesData.find((d) => !d.vencimento || !d.previsao);
     if (missing) {
       setErrorMessage(
-        "Por favor, preencha a data de previsão de pagamento para todos os CT-es.",
+        "Por favor, preencha as datas de previsão de recebimento e data de pagamento para todos os CT-es.",
       );
       return;
     }
@@ -760,7 +854,8 @@ export function XmlImportModal({
                       <th className="pb-2 pr-4">Veículo</th>
                       <th className="pb-2 pr-4">Valor</th>
                       <th className="pb-2 pr-4">Data Emissão</th>
-                      <th className="pb-2 text-right">Data de Pagamento *</th>
+                      <th className="pb-2 text-right pr-4">Data de Pagamento *</th>
+                      <th className="pb-2 text-right">Previsão de Recebimento</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 pt-2">
@@ -811,7 +906,7 @@ export function XmlImportModal({
                           <td className="py-3 pr-4 text-slate-600 dark:text-slate-300">
                             {d.data_nf ? d.data_nf.split('-').reverse().join('/') : "-"}
                           </td>
-                          <td className="py-3 text-right">
+                          <td className="py-3 pr-4 text-right">
                             <input
                               type="date"
                               required
@@ -819,7 +914,18 @@ export function XmlImportModal({
                               onChange={(e) =>
                                 handleVencimentoChange(idx, e.target.value)
                               }
-                              className="border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-900"
+                              className="border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            />
+                          </td>
+                          <td className="py-3 text-right">
+                            <input
+                              type="date"
+                              required
+                              value={d.previsao || ""}
+                              onChange={(e) =>
+                                handlePrevisaoChange(idx, e.target.value)
+                              }
+                              className="border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                             />
                           </td>
                         </tr>

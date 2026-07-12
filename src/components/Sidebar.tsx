@@ -16,6 +16,8 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  AlertCircle,
+  Building2,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { motion, AnimatePresence } from "motion/react";
@@ -23,8 +25,9 @@ import { useAuth } from "./AuthContext";
 
 const navigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard, permission: "visualizar_dashboard" as const },
-  { name: "Calendário", href: "/calendario", icon: Calendar, permission: "visualizar_calendario" as const },
+  { name: "Cronograma de Recebimentos", href: "/calendario", icon: Calendar, permission: "visualizar_calendario" as const },
   { name: "Viagens (CT-e)", href: "/viagens", icon: Truck, permission: "gerenciar_viagens" as const },
+  { name: "Alertas", href: "/alertas", icon: AlertCircle, permission: "gerenciar_viagens" as const },
   { name: "Faturas a Receber", href: "/faturas", icon: FileText, permission: "gerenciar_faturas" as const },
   { name: "Clientes", href: "/clientes", icon: Users, permission: "gerenciar_clientes" as const },
   { name: "Motoristas", href: "/motoristas", icon: CarFront, permission: "gerenciar_motoristas" as const },
@@ -43,6 +46,7 @@ export interface SidebarProps {
 export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: SidebarProps) {
   const location = useLocation();
   const [duplicateCount, setDuplicateCount] = useState(0);
+  const [overdueAlertsCount, setOverdueAlertsCount] = useState(0);
   const [isMotoristasHovered, setIsMotoristasHovered] = useState(false);
   const { logout, hasPermission } = useAuth();
 
@@ -51,15 +55,19 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
       // Only fetch duplicate count if user is permitted to manage trips
       if (!hasPermission("gerenciar_viagens")) return;
       try {
-        const [nfRes, cteRes, compRes] = await Promise.all([
+        const [nfRes, cteRes, compRes, alertsRes] = await Promise.all([
           fetch("/api/viagens/duplicadas-nf/count"),
           fetch("/api/viagens/duplicadas-cte/count"),
-          fetch("/api/viagens/diag-duplicate-complements/count").catch(() => null)
+          fetch("/api/viagens/diag-duplicate-complements/count").catch(() => null),
+          fetch("/api/alertas/atrasados/count").catch(() => null)
         ]);
         const nfData = await nfRes.json();
         const cteData = await cteRes.json();
         const compData = compRes ? await compRes.json().catch(() => ({ count: 0 })) : { count: 0 };
+        const alertsData = alertsRes ? await alertsRes.json().catch(() => ({ count: 0 })) : { count: 0 };
+
         setDuplicateCount((nfData.count || 0) + (cteData.count || 0) + (compData.count || 0));
+        setOverdueAlertsCount(alertsData.count || 0);
       } catch (e) {
         console.error(e);
       }
@@ -72,8 +80,10 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
     };
 
     window.addEventListener("duplicates-updated", handleUpdate);
+    window.addEventListener("alertas-updated", handleUpdate);
     return () => {
       window.removeEventListener("duplicates-updated", handleUpdate);
+      window.removeEventListener("alertas-updated", handleUpdate);
     };
   }, [location.pathname, hasPermission]);
 
@@ -132,6 +142,7 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
                 (item.href !== "/" && location.pathname.startsWith(item.href));
               const isMotoristas = item.href === "/motoristas";
               const showSubmenu = isMotoristas && isMotoristasHovered;
+              const badgeCount = item.href === "/alertas" ? overdueAlertsCount : 0;
 
               const itemContent = (
                 <React.Fragment>
@@ -168,20 +179,49 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
                           ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
                           : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
                         "group flex items-center rounded-xl transition-all duration-200 tracking-tight",
-                        isCollapsed ? "justify-center p-3 h-12 w-12 mx-auto" : "px-4 py-3 text-sm font-bold"
+                        isCollapsed 
+                          ? "justify-center p-3 h-12 w-12 mx-auto" 
+                          : (badgeCount > 0 ? "justify-between px-4 py-3 text-sm font-bold w-full" : "px-4 py-3 text-sm font-bold")
                       )}
                     >
-                      <item.icon
-                        className={cn(
-                          isActive
-                            ? "text-indigo-600 dark:text-indigo-400"
-                            : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
-                          "flex-shrink-0 h-5 w-5 transition-colors duration-200",
-                          isCollapsed ? "mr-0" : "mr-3"
-                        )}
-                        aria-hidden="true"
-                      />
-                      {!isCollapsed && <span>{item.name}</span>}
+                      {isCollapsed ? (
+                        <div className="relative">
+                          <item.icon
+                            className={cn(
+                              isActive
+                                ? "text-indigo-600 dark:text-indigo-400"
+                                : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                              "flex-shrink-0 h-5 w-5 transition-colors duration-200 mr-0"
+                            )}
+                            aria-hidden="true"
+                          />
+                          {badgeCount > 0 && (
+                            <span className="absolute -top-1.5 -right-1.5 bg-rose-500 text-white text-[9px] font-extrabold w-4 h-4 flex items-center justify-center rounded-full">
+                              {badgeCount}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center">
+                            <item.icon
+                              className={cn(
+                                isActive
+                                  ? "text-indigo-600 dark:text-indigo-400"
+                                  : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                                "flex-shrink-0 h-5 w-5 transition-colors duration-200 mr-3"
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span>{item.name}</span>
+                          </div>
+                          {badgeCount > 0 && (
+                            <span className="bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">
+                              {badgeCount}
+                            </span>
+                          )}
+                        </>
+                      )}
                     </Link>
                   )}
                   {showSubmenu && (
@@ -309,18 +349,33 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
         >
           <div className="space-y-1">
             {hasPermission("gerenciar_configuracoes") && (
-              <Link
-                target="_self"
-                to="/configuracoes"
-                title={isCollapsed ? "Configurações" : undefined}
-                className={cn(
-                  "flex items-center text-slate-500 dark:text-slate-400 rounded-xl hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all duration-200",
-                  isCollapsed ? "justify-center p-2.5 h-10 w-10 mx-auto" : "px-4 py-2 text-sm font-bold"
-                )}
-              >
-                <Settings className={cn("h-5 w-5 opacity-70 shrink-0", isCollapsed ? "mr-0" : "mr-3")} />
-                {!isCollapsed && <span>Configurações</span>}
-              </Link>
+              <React.Fragment>
+                <Link
+                  target="_self"
+                  to="/configuracoes/grupos-economicos"
+                  title={isCollapsed ? "Grupos Econômicos" : undefined}
+                  className={cn(
+                    "flex items-center text-slate-500 dark:text-slate-400 rounded-xl hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all duration-200",
+                    isCollapsed ? "justify-center p-2.5 h-10 w-10 mx-auto" : "px-4 py-2 text-sm font-bold"
+                  )}
+                >
+                  <Building2 className={cn("h-5 w-5 opacity-70 shrink-0", isCollapsed ? "mr-0" : "mr-3")} />
+                  {!isCollapsed && <span>Grupos Econômicos</span>}
+                </Link>
+
+                <Link
+                  target="_self"
+                  to="/configuracoes"
+                  title={isCollapsed ? "Configurações" : undefined}
+                  className={cn(
+                    "flex items-center text-slate-500 dark:text-slate-400 rounded-xl hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all duration-200",
+                    isCollapsed ? "justify-center p-2.5 h-10 w-10 mx-auto" : "px-4 py-2 text-sm font-bold"
+                  )}
+                >
+                  <Settings className={cn("h-5 w-5 opacity-70 shrink-0", isCollapsed ? "mr-0" : "mr-3")} />
+                  {!isCollapsed && <span>Configurações</span>}
+                </Link>
+              </React.Fragment>
             )}
             <button
               type="button"
@@ -382,6 +437,7 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
                       (item.href !== "/" && location.pathname.startsWith(item.href));
                     const showSubmenuMobile = item.href === "/motoristas";
                     const isMotoristasMobile = item.href === "/motoristas";
+                    const badgeCountMobile = item.href === "/alertas" ? overdueAlertsCount : 0;
                     return (
                       <React.Fragment key={item.name}>
                         {isMotoristasMobile ? (
@@ -413,19 +469,27 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
                               isActive
                                 ? "bg-indigo-50 dark:bg-indigo-500/10 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-extrabold"
                                 : "text-slate-500 dark:text-slate-400 hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100",
-                              "group flex items-center px-4 py-3 text-sm font-bold rounded-xl transition-all duration-200 tracking-tight"
+                              "group flex items-center rounded-xl transition-all duration-200 tracking-tight",
+                              badgeCountMobile > 0 ? "justify-between px-4 py-3 text-sm font-bold w-full" : "px-4 py-3 text-sm font-bold"
                             )}
                           >
-                            <item.icon
-                              className={cn(
-                                isActive
-                                  ? "text-indigo-600 dark:text-indigo-400"
-                                  : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
-                                "flex-shrink-0 h-5 w-5 mr-3 transition-colors duration-200"
-                              )}
-                              aria-hidden="true"
-                            />
-                            <span>{item.name}</span>
+                            <div className="flex items-center">
+                              <item.icon
+                                className={cn(
+                                  isActive
+                                    ? "text-indigo-600 dark:text-indigo-400"
+                                    : "text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300",
+                                  "flex-shrink-0 h-5 w-5 mr-3 transition-colors duration-200"
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>{item.name}</span>
+                            </div>
+                            {badgeCountMobile > 0 && (
+                              <span className="bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">
+                                {badgeCountMobile}
+                              </span>
+                            )}
                           </Link>
                         )}
                         {showSubmenuMobile && (
@@ -501,15 +565,27 @@ export function Sidebar({ isCollapsed, onToggle, isMobileOpen, onCloseMobile }: 
               <div className="border-t border-slate-200 dark:border-slate-800 p-4">
                 <div className="space-y-1">
                   {hasPermission("gerenciar_configuracoes") && (
-                    <Link
-                      target="_self"
-                      to="/configuracoes"
-                      onClick={onCloseMobile}
-                      className="flex items-center px-4 py-2 text-sm font-bold text-slate-500 dark:text-slate-400 rounded-xl hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all duration-200"
-                    >
-                      <Settings className="h-5 w-5 opacity-70 shrink-0 mr-3" />
-                      <span>Configurações</span>
-                    </Link>
+                    <React.Fragment>
+                      <Link
+                        target="_self"
+                        to="/configuracoes/grupos-economicos"
+                        onClick={onCloseMobile}
+                        className="flex items-center px-4 py-2 text-sm font-bold text-slate-500 dark:text-slate-400 rounded-xl hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all duration-200"
+                      >
+                        <Building2 className="h-5 w-5 opacity-70 shrink-0 mr-3" />
+                        <span>Grupos Econômicos</span>
+                      </Link>
+
+                      <Link
+                        target="_self"
+                        to="/configuracoes"
+                        onClick={onCloseMobile}
+                        className="flex items-center px-4 py-2 text-sm font-bold text-slate-500 dark:text-slate-400 rounded-xl hover:bg-slate-100/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all duration-200"
+                      >
+                        <Settings className="h-5 w-5 opacity-70 shrink-0 mr-3" />
+                        <span>Configurações</span>
+                      </Link>
+                    </React.Fragment>
                   )}
                   <button
                     type="button"

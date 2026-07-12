@@ -1,0 +1,97 @@
+# DOCUMENTAÇÃO TÉCNICA COMPLETA: Lógica "Faturamento Igual à Previsão"
+
+Esta documentação detalha a implementação completa da regra de negócio que força a igualdade entre a data de vencimento e a data de previsão de recebimento para clientes específicos.
+
+---
+
+## 1. Banco de Dados (Persistência)
+
+A regra é persistida na tabela `clientes` do banco de dados.
+
+- **Arquivo:** `src/db.ts`
+- **Estrutura:** Coluna `vencimento_igual_previsao` (INTEGER, DEFAULT 0).
+- **Alteração:** Realizada via `ALTER TABLE clientes ADD COLUMN vencimento_igual_previsao INTEGER DEFAULT 0;`.
+
+---
+
+## 2. Interface de Configuração (Cadastro de Clientes)
+
+Permite ao usuário ativar ou desativar a regra por cliente.
+
+- **Arquivo:** `src/pages/Clientes.tsx`
+- **Estado (State):** `vencimentoIgualPrevisao` (boolean).
+- **UI:** Checkbox vinculado ao estado.
+  - `id="vencimentoIgualPrevisaoCheck"`
+  - `checked={vencimentoIgualPrevisao}`
+- **Salvamento:** O valor `vencimentoIgualPrevisao` (booleano) é enviado no payload de salvamento/atualização (`PUT`/`POST`) do cliente com a chave `vencimento_igual_previsao`.
+
+---
+
+## 3. Lógica de Importação de XML
+
+Ao processar XMLs, a previsão de recebimento é recalculada seguindo a regra do cliente.
+
+- **Arquivo:** `src/components/XmlImportModal.tsx`
+- **Regra:** Se o cliente tiver `vencimento_igual_previsao` ativo, a previsão de recebimento é definida como o vencimento calculado (através das regras de DIAS, QUINZENA ou PERSONALIZADO do cliente).
+- **Trecho de Código (Simplificado):**
+  ```javascript
+  if (clienteDb && (clienteDb.vencimento_igual_previsao === 1 || clienteDb.vencimento_igual_previsao === true)) {
+      // Força a previsão igual ao vencimento calculado especificamente para este cliente
+      previsaoCalculada = vencimentoCalculado;
+  } else {
+      // Regra padrão (ex: regra da década ou prazo padrão)
+      previsaoCalculada = calcularPrevisaoInline(year, month, day);
+  }
+  ```
+
+---
+
+## 4. Lógica de Criação de Viagem (Nova Viagem)
+
+Ao preencher os dados de uma viagem, o sistema atualiza `data_recebimento` automaticamente.
+
+- **Arquivo:** `src/pages/NovaViagem.tsx`
+- **Fluxo:** Quando o `cliente_id` ou `data_emissao_cte` é alterado, a função de atualização de estado verifica a regra.
+- **Trecho de Código (Simplificado):**
+  ```javascript
+  // Dentro do useEffect/handler de atualização
+  const client = clientes.find((c) => String(c.id) === String(updated.cliente_id));
+  let calculatedVencimento = calcularVencimento(emissaoDate, client);
+
+  if (client && (client.vencimento_igual_previsao === 1 || client.vencimento_igual_previsao === true)) {
+      // Regra ativa: ignora cálculo padrão de previsão e usa o vencimento calculado
+      updated.data_recebimento = calculatedVencimento || updated.vencimento || "";
+  } else {
+      // Regra inativa: usa cálculo padrão (ex: calcularPrevisaoRecebimento)
+      updated.data_recebimento = calcularPrevisaoRecebimento(emissaoDate);
+  }
+  ```
+
+---
+
+## 5. Lógica de Backend (Servidor/API)
+
+O backend realiza o cálculo final e garante que a regra seja respeitada em consultas diretas ao servidor.
+
+- **Arquivo:** `server.ts`
+- **Consulta:** Busca o cliente e suas regras: `SELECT ..., vencimento_igual_previsao, ... FROM clientes WHERE id = ?`.
+- **Implementação:**
+  ```javascript
+  // Dentro da função que calcula o recebimento
+  if (cliente && (cliente.vencimento_igual_previsao === 1 || cliente.vencimento_igual_previsao === true)) {
+      // Calcula o vencimento (DIAS, QUINZENA ou PERSONALIZADO)
+      let vencimentoCalculado = calcularRegraVencimentoCliente(cliente, day, month, year);
+      
+      // Retorna este valor como a data de recebimento final
+      return vencimentoCalculado;
+  }
+  ```
+- **Nota:** As funções auxiliares (`calcularPersonalizado`, cálculo de DIAS/QUINZENA) são reutilizadas tanto no backend quanto no frontend para garantir consistência.
+
+---
+
+### Resumo da Regra
+Quando a regra está ativa para um cliente:
+1. O sistema ignora qualquer cálculo automático de "Previsão de Recebimento" (baseado em prazos fixos ou fórmula da década).
+2. O sistema calcula o "Vencimento" usando a regra específica cadastrada para o cliente (DIAS, QUINZENA ou PERSONALIZADO).
+3. O sistema **copia** esse valor de "Vencimento" calculado para o campo "Previsão de Recebimento" (ou `data_recebimento`).
